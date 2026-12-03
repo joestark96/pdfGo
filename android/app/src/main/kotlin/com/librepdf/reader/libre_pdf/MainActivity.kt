@@ -1,0 +1,141 @@
+package com.librepdf.reader.libre_pdf
+
+import android.content.Intent
+import android.net.Uri
+import android.os.Build
+import android.os.Bundle
+import android.provider.OpenableColumns
+import io.flutter.embedding.android.FlutterActivity
+import io.flutter.embedding.engine.FlutterEngine
+import io.flutter.plugin.common.EventChannel
+import io.flutter.plugin.common.MethodChannel
+import java.io.File
+import java.io.FileOutputStream
+
+class MainActivity : FlutterActivity() {
+    private val methodChannelName = "com.librepdf.reader/intent"
+    private val eventChannelName = "com.librepdf.reader/intent_stream"
+
+    private var initialPaths: List<String> = emptyList()
+    private var eventSink: EventChannel.EventSink? = null
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        initialPaths = extractPdfPathsFromIntent(intent)
+    }
+
+    override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
+        super.configureFlutterEngine(flutterEngine)
+
+        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, methodChannelName)
+            .setMethodCallHandler { call, result ->
+                when (call.method) {
+                    "getInitialPdfPaths" -> {
+                        val paths = initialPaths
+                        initialPaths = emptyList()
+                        result.success(paths)
+                    }
+                    else -> result.notImplemented()
+                }
+            }
+
+        EventChannel(flutterEngine.dartExecutor.binaryMessenger, eventChannelName)
+            .setStreamHandler(object : EventChannel.StreamHandler {
+                override fun onListen(arguments: Any?, events: EventChannel.EventSink?) {
+                    eventSink = events
+                }
+
+                override fun onCancel(arguments: Any?) {
+                    eventSink = null
+                }
+            })
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        val paths = extractPdfPathsFromIntent(intent)
+        if (paths.isNotEmpty()) {
+            eventSink?.success(paths)
+        }
+    }
+
+    private fun extractPdfPathsFromIntent(intent: Intent?): List<String> {
+        if (intent == null) return emptyList()
+        val uris = mutableListOf<Uri>()
+
+        when (intent.action) {
+            Intent.ACTION_VIEW -> {
+                intent.data?.let { uris.add(it) }
+            }
+            Intent.ACTION_SEND -> {
+                val streamUri = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                    intent.getParcelableExtra(Intent.EXTRA_STREAM, Uri::class.java)
+                } else {
+                    @Suppress("DEPRECATION")
+                    intent.getParcelableExtra(Intent.EXTRA_STREAM)
+                }
+                streamUri?.let { uris.add(it) }
+            }
+            Intent.ACTION_SEND_MULTIPLE -> {
+                val streamUris = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                    intent.getParcelableArrayListExtra(Intent.EXTRA_STREAM, Uri::class.java)
+                } else {
+                    @Suppress("DEPRECATION")
+                    intent.getParcelableArrayListExtra(Intent.EXTRA_STREAM)
+                }
+                streamUris?.let { uris.addAll(it) }
+            }
+        }
+
+        return uris.mapNotNull { resolveUriToLocalPath(it) }
+    }
+
+    private fun resolveUriToLocalPath(uri: Uri): String? {
+        return try {
+            if (uri.scheme == "file") {
+                val path = uri.path
+                if (path != null && File(path).canRead()) {
+                    return path
+                }
+            }
+
+            val displayName = queryDisplayName(uri) ?: "documento_${System.currentTimeMillis()}.pdf"
+            val safeName = sanitizeFileName(displayName)
+            val sharedDir = File(filesDir, "imported_pdfs").apply { mkdirs() }
+            val targetFile = File(sharedDir, safeName)
+
+            contentResolver.openInputStream(uri)?.use { input ->
+                FileOutputStream(targetFile).use { output ->
+                    input.copyTo(output)
+                }
+            } ?: return null
+
+            targetFile.absolutePath
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    private fun queryDisplayName(uri: Uri): String? {
+        return try {
+            contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)
+                ?.use { cursor ->
+                    if (cursor.moveToFirst()) {
+                        val idx = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                        if (idx >= 0) cursor.getString(idx) else null
+                    } else {
+                        null
+                    }
+                }
+        } catch (_: Exception) {
+            uri.lastPathSegment
+        }
+    }
+
+    private fun sanitizeFileName(raw: String): String {
+        val cleaned = raw.replace(Regex("[\\\\/:*?\"<>|]"), "_").trim()
+        val base = cleaned.ifEmpty { "documento_${System.currentTimeMillis()}.pdf" }
+        return if (base.lowercase().endsWith(".pdf")) base else "$base.pdf"
+    }
+}

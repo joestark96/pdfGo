@@ -1,0 +1,184 @@
+import 'dart:io';
+import 'dart:ui';
+
+import 'package:flutter/material.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:libre_pdf/app.dart';
+import 'package:libre_pdf/data/repositories/document_data_repository.dart';
+import 'package:libre_pdf/data/repositories/library_repository.dart';
+import 'package:libre_pdf/data/repositories/settings_repository.dart';
+import 'package:libre_pdf/data/services/intent_service.dart';
+import 'package:libre_pdf/data/services/local_storage_service.dart';
+import 'package:libre_pdf/data/services/pdf_manipulation_service.dart';
+import 'package:libre_pdf/domain/models/pdf_annotation.dart';
+import 'package:libre_pdf/domain/models/pdf_book_entry.dart';
+import 'package:libre_pdf/domain/models/pdf_bookmark.dart';
+import 'package:libre_pdf/ui/features/home/view_models/home_view_model.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+
+void main() {
+  group('PdfManipulationService.parsePageRanges', () {
+    test(
+      'parses single pages, ranges, and open-ended ranges without duplicates',
+      () {
+        final pages = PdfManipulationService.parsePageRanges(
+          '1-3, 2, 5, 8-',
+          10,
+        );
+        expect(pages, equals([1, 2, 3, 5, 8, 9, 10]));
+      },
+    );
+
+    test('throws FormatException on out-of-range or inverted ranges', () {
+      expect(
+        () => PdfManipulationService.parsePageRanges('0-2', 5),
+        throwsFormatException,
+      );
+      expect(
+        () => PdfManipulationService.parsePageRanges('4-2', 5),
+        throwsFormatException,
+      );
+      expect(
+        () => PdfManipulationService.parsePageRanges('1-9', 5),
+        throwsFormatException,
+      );
+      expect(
+        () => PdfManipulationService.parsePageRanges('   ', 5),
+        throwsFormatException,
+      );
+    });
+  });
+
+  group('Domain models & persistence', () {
+    late Directory tempDir;
+    late LocalStorageService storage;
+    late DocumentDataRepository docRepo;
+
+    setUp(() async {
+      SharedPreferences.setMockInitialValues({'pdfgo_seeded_sample_v1': true});
+      final prefs = await SharedPreferences.getInstance();
+      tempDir = await Directory.systemTemp.createTemp('pdfgo_test_');
+      storage = LocalStorageService(
+        sharedPreferences: prefs,
+        supportDir: tempDir,
+      );
+      docRepo = DocumentDataRepository(storageService: storage);
+    });
+
+    tearDown(() async {
+      if (tempDir.existsSync()) {
+        await tempDir.delete(recursive: true);
+      }
+    });
+
+    test('round-trips annotations and bookmarks for a PDF path', () async {
+      final samplePdfPath =
+          '${tempDir.path}${Platform.pathSeparator}contrato.pdf';
+      final annotation = PdfAnnotation(
+        id: 'ann_1',
+        pageNumber: 2,
+        type: AnnotationType.highlight,
+        colorValue: 0xFFFACC15,
+        createdAt: DateTime(2026, 12, 3),
+        rects: const [
+          NormalizedRect(left: 0.1, top: 0.2, right: 0.6, bottom: 0.24),
+        ],
+        text: 'Cláusula importante',
+      );
+      final bookmark = PdfBookmark(
+        id: 'bm_1',
+        pageNumber: 2,
+        label: 'Firma de contrato',
+        createdAt: DateTime(2026, 12, 3),
+      );
+
+      await docRepo.saveDocumentData(
+        samplePdfPath,
+        annotations: [annotation],
+        bookmarks: [bookmark],
+      );
+
+      final loaded = await docRepo.loadDocumentData(samplePdfPath);
+      expect(loaded.annotations, hasLength(1));
+      expect(loaded.annotations.first.text, equals('Cláusula importante'));
+      expect(loaded.annotations.first.type, equals(AnnotationType.highlight));
+      expect(
+        loaded.annotations.first.rects.first.toRect(const Size(100, 200)),
+        equals(const Rect.fromLTRB(10, 40, 60, 48)),
+      );
+      expect(loaded.bookmarks, hasLength(1));
+      expect(loaded.bookmarks.first.label, equals('Firma de contrato'));
+    });
+
+    test('PdfBookEntry calculates reading progress accurately', () {
+      final entry = PdfBookEntry(
+        path: '/storage/emulated/0/Download/manual.pdf',
+        title: 'manual.pdf',
+        sizeBytes: 204800,
+        lastOpenedAt: DateTime(2026, 12, 3),
+        pageCount: 10,
+        lastPage: 4,
+      );
+      expect(entry.readingProgress, closeTo(0.4, 0.0001));
+      final restored = PdfBookEntry.fromJson(entry.toJson());
+      expect(restored.title, equals('manual.pdf'));
+      expect(restored.lastPage, equals(4));
+    });
+  });
+
+  testWidgets('PdfGoApp renders branding and bottom navigation tabs', (
+    tester,
+  ) async {
+    SharedPreferences.setMockInitialValues({'pdfgo_seeded_sample_v1': true});
+    final prefs = await SharedPreferences.getInstance();
+    final tempDir = await Directory.systemTemp.createTemp('pdfgo_widget_');
+    addTearDown(() async {
+      if (tempDir.existsSync()) {
+        await tempDir.delete(recursive: true);
+      }
+    });
+
+    final storage = LocalStorageService(
+      sharedPreferences: prefs,
+      supportDir: tempDir,
+    );
+    final pdfService = PdfManipulationService();
+    final libraryRepo = LibraryRepository(
+      storageService: storage,
+      pdfService: pdfService,
+    );
+    final docRepo = DocumentDataRepository(storageService: storage);
+    final settingsRepo = SettingsRepository(storageService: storage);
+    final homeVm = HomeViewModel(
+      libraryRepository: libraryRepo,
+      documentDataRepository: docRepo,
+      settingsRepository: settingsRepo,
+    );
+
+    await tester.pumpWidget(
+      PdfGoApp(
+        homeViewModel: homeVm,
+        libraryRepository: libraryRepo,
+        documentDataRepository: docRepo,
+        settingsRepository: settingsRepo,
+        pdfService: pdfService,
+        intentService: IntentService(),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    expect(find.text('pdfGo!'), findsOneWidget);
+    expect(find.text('Recientes'), findsOneWidget);
+    expect(find.text('Favoritos'), findsOneWidget);
+    expect(find.text('Archivos'), findsOneWidget);
+    expect(find.text('Herramientas'), findsOneWidget);
+
+    await tester.tap(find.text('Herramientas'));
+    await tester.pumpAndSettle();
+
+    expect(find.text('Unir PDFs'), findsOneWidget);
+    expect(find.text('Dividir / Extraer'), findsOneWidget);
+    expect(find.text('Organizar y Rotar'), findsOneWidget);
+    expect(find.text('Mis Firmas'), findsOneWidget);
+  });
+}
