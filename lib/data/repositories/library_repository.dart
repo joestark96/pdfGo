@@ -213,11 +213,10 @@ class LibraryRepository {
   Future<List<File>> listGeneratedPdfs() async {
     final dir = await _storageService.getGeneratedPdfsDirectory();
     if (!dir.existsSync()) return const [];
-    final files = dir
-        .listSync()
-        .whereType<File>()
-        .where((f) => p.extension(f.path).toLowerCase() == '.pdf')
-        .toList();
+    final files = dir.listSync().whereType<File>().where((f) {
+      final ext = p.extension(f.path).toLowerCase();
+      return ext == '.pdf' || ext == '.musicxml';
+    }).toList();
     files.sort((a, b) => b.lastModifiedSync().compareTo(a.lastModifiedSync()));
     return files;
   }

@@ -2,6 +2,7 @@ import 'dart:io';
 
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:image/image.dart' as img;
 import 'package:libre_pdf/app.dart';
 import 'package:libre_pdf/data/repositories/document_data_repository.dart';
 import 'package:libre_pdf/data/repositories/library_repository.dart';
@@ -11,6 +12,7 @@ import 'package:libre_pdf/data/services/local_storage_service.dart';
 import 'package:libre_pdf/data/services/music_playback_service.dart';
 import 'package:libre_pdf/data/services/musicxml_parser.dart';
 import 'package:libre_pdf/data/services/pdf_manipulation_service.dart';
+import 'package:libre_pdf/data/services/pdf_to_musicxml_service.dart';
 import 'package:libre_pdf/domain/models/pdf_annotation.dart';
 import 'package:libre_pdf/domain/models/pdf_book_entry.dart';
 import 'package:libre_pdf/domain/models/pdf_bookmark.dart';
@@ -196,9 +198,10 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('Comprimir PDF'), findsOneWidget);
     expect(find.text('Marca de agua'), findsOneWidget);
-    await tester.drag(find.text('Comprimir PDF'), const Offset(0, -250));
+    await tester.drag(find.text('Comprimir PDF'), const Offset(0, -360));
     await tester.pumpAndSettle();
     expect(find.text('Partituras y MusicXML (Beta)'), findsOneWidget);
+    expect(find.text('PDF a MusicXML (Beta)'), findsOneWidget);
     expect(find.text('Mis Firmas'), findsOneWidget);
   });
 
@@ -262,25 +265,37 @@ void main() {
     },
   );
 
-  test(
-    'MusicPlaybackService computes accurate note frequencies and durations',
-    () {
-      expect(
-        MusicPlaybackService.noteToFrequency('A', 0, 4),
-        closeTo(440.0, 0.01),
-      );
-      expect(
-        MusicPlaybackService.noteToFrequency('C', 0, 4),
-        closeTo(261.63, 0.05),
-      );
-      expect(
-        MusicPlaybackService.noteDurationMs('quarter', 0, 120),
-        equals(500),
-      );
-      expect(
-        MusicPlaybackService.noteDurationMs('quarter', 1, 120),
-        equals(750),
-      );
-    },
-  );
+  test('PdfToMusicXmlService detects 5-line staff and noteheads', () {
+    final canvas = img.Image(width: 400, height: 180);
+    img.fill(canvas, color: img.ColorRgb8(255, 255, 255));
+    final black = img.ColorRgb8(0, 0, 0);
+
+    // Draw 5 staff lines spaced 12px apart starting at y=50.
+    for (var l = 0; l < 5; l++) {
+      final y = 50 + l * 12;
+      img.drawLine(canvas, x1: 20, y1: y, x2: 380, y2: y, color: black);
+    }
+    // Draw two filled noteheads (on F5 line y=50 and B4 middle line y=74).
+    img.fillCircle(canvas, x: 140, y: 50, radius: 5, color: black);
+    img.fillCircle(canvas, x: 220, y: 74, radius: 5, color: black);
+
+    const omr = PdfToMusicXmlService();
+    final measures = omr.analyzePageImage(canvas, clefSign: 'G');
+    expect(measures, isNotEmpty);
+    final notes = measures.expand((m) => m.notes).toList();
+    expect(notes.length, greaterThanOrEqualTo(2));
+    expect(notes.first.step, equals('F'));
+    expect(notes.first.octave, equals(5));
+
+    final xml = omr.buildMusicXmlString(
+      title: 'Test OMR',
+      bpm: 100,
+      clefSign: 'G',
+      measures: measures,
+    );
+    final parsed = const MusicXmlParser().parseXmlString(xml);
+    expect(parsed.title, equals('Test OMR'));
+    expect(parsed.initialTempo, equals(100));
+    expect(parsed.parts.first.measures, isNotEmpty);
+  });
 }

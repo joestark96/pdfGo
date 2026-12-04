@@ -19,6 +19,7 @@ import '../../reader/views/pdf_reader_screen.dart';
 import '../../tools/views/compress_pdf_screen.dart';
 import '../../tools/views/merge_pdf_screen.dart';
 import '../../tools/views/organize_pages_screen.dart';
+import '../../tools/views/pdf_to_musicxml_screen.dart';
 import '../../tools/views/scanner_images_screen.dart';
 import '../../tools/views/split_extract_screen.dart';
 import '../../tools/views/watermark_pdf_screen.dart';
@@ -49,7 +50,7 @@ class HomeScreen extends StatefulWidget {
 }
 
 class _HomeScreenState extends State<HomeScreen> {
-  static const String _appVersion = '1.0.6';
+  static const String _appVersion = '1.0.7';
   int _selectedTab = 0;
   bool _isSearching = false;
   bool _isImportingPdf = false;
@@ -236,6 +237,19 @@ class _HomeScreenState extends State<HomeScreen> {
           await widget.viewModel.refresh();
           await _openPdf(outPath);
         }
+      case DocumentTileAction.convertToMusicXml:
+        final outPath = await Navigator.of(context).push<String>(
+          MaterialPageRoute(
+            builder: (_) => PdfToMusicXmlScreen(
+              sourcePath: entry.path,
+              libraryRepository: widget.libraryRepository,
+            ),
+          ),
+        );
+        if (outPath != null && mounted) {
+          await widget.viewModel.refresh();
+          await _openPdf(outPath);
+        }
       case DocumentTileAction.removeFromRecent:
         await widget.viewModel.removeBook(entry.path);
       case DocumentTileAction.deleteFile:
@@ -364,6 +378,10 @@ class _HomeScreenState extends State<HomeScreen> {
             sourcePath: path,
             libraryRepository: widget.libraryRepository,
             pdfService: widget.pdfService,
+          ),
+          _PdfToolKind.pdfToMusicXml => PdfToMusicXmlScreen(
+            sourcePath: path,
+            libraryRepository: widget.libraryRepository,
           ),
         },
       ),
@@ -845,9 +863,13 @@ class _HomeScreenState extends State<HomeScreen> {
           for (final File file in generated) ...[
             Card(
               child: ListTile(
-                leading: const Icon(
-                  Icons.description_outlined,
-                  color: AppTheme.brandRed,
+                leading: Icon(
+                  file.path.toLowerCase().endsWith('.musicxml')
+                      ? Icons.music_note_rounded
+                      : Icons.description_outlined,
+                  color: file.path.toLowerCase().endsWith('.musicxml')
+                      ? const Color(0xFF7C3AED)
+                      : AppTheme.brandRed,
                 ),
                 title: Text(
                   p.basename(file.path),
@@ -930,6 +952,15 @@ class _HomeScreenState extends State<HomeScreen> {
         onTap: _pickAndOpenPdf,
       ),
       (
+        icon: Icons.queue_music_rounded,
+        color: const Color(0xFF6D28D9),
+        title: 'PDF a MusicXML (Beta)',
+        subtitle:
+            'Convierte una partitura PDF limpia en archivo .musicxml offline para poder escucharla.',
+        onTap: () =>
+            _openToolRequiringSinglePdf(kind: _PdfToolKind.pdfToMusicXml),
+      ),
+      (
         icon: Icons.draw_rounded,
         color: const Color(0xFF059669),
         title: 'Mis Firmas',
@@ -1001,4 +1032,4 @@ class _HomeScreenState extends State<HomeScreen> {
   }
 }
 
-enum _PdfToolKind { extract, organize, compress, watermark }
+enum _PdfToolKind { extract, organize, compress, watermark, pdfToMusicXml }

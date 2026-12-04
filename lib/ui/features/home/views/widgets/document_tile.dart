@@ -13,6 +13,7 @@ enum DocumentTileAction {
   organizePages,
   compress,
   watermark,
+  convertToMusicXml,
   removeFromRecent,
   deleteFile,
 }
@@ -259,6 +260,15 @@ class DocumentTile extends StatelessWidget {
                       child: ListTile(
                         leading: Icon(Icons.branding_watermark_outlined),
                         title: Text('Agregar marca de agua'),
+                        dense: true,
+                        contentPadding: EdgeInsets.zero,
+                      ),
+                    ),
+                    const PopupMenuItem(
+                      value: DocumentTileAction.convertToMusicXml,
+                      child: ListTile(
+                        leading: Icon(Icons.queue_music_rounded),
+                        title: Text('Convertir a MusicXML (Beta)'),
                         dense: true,
                         contentPadding: EdgeInsets.zero,
                       ),
