@@ -1,6 +1,10 @@
 package com.librepdf.reader.libre_pdf
 
 import android.content.Intent
+import android.media.AudioAttributes
+import android.media.AudioFormat
+import android.media.AudioManager
+import android.media.AudioTrack
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
@@ -11,13 +15,19 @@ import io.flutter.plugin.common.EventChannel
 import io.flutter.plugin.common.MethodChannel
 import java.io.File
 import java.io.FileOutputStream
+import kotlin.math.PI
+import kotlin.math.exp
+import kotlin.math.sin
 
 class MainActivity : FlutterActivity() {
     private val methodChannelName = "com.librepdf.reader/intent"
     private val eventChannelName = "com.librepdf.reader/intent_stream"
+    private val metronomeChannelName = "com.librepdf.reader/metronome"
 
     private var initialPaths: List<String> = emptyList()
     private var eventSink: EventChannel.EventSink? = null
+    private var accentTrack: AudioTrack? = null
+    private var beatTrack: AudioTrack? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -49,6 +59,85 @@ class MainActivity : FlutterActivity() {
                     eventSink = null
                 }
             })
+
+        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, metronomeChannelName)
+            .setMethodCallHandler { call, result ->
+                when (call.method) {
+                    "tick" -> {
+                        val accent = call.argument<Boolean>("accent") ?: false
+                        playMetronomeTick(accent)
+                        result.success(null)
+                    }
+                    else -> result.notImplemented()
+                }
+            }
+    }
+
+    private fun playMetronomeTick(accent: Boolean) {
+        try {
+            val track = if (accent) {
+                accentTrack ?: buildClickTrack(1050.0).also { accentTrack = it }
+            } else {
+                beatTrack ?: buildClickTrack(760.0).also { beatTrack = it }
+            }
+            if (track.playState == AudioTrack.PLAYSTATE_PLAYING) {
+                track.stop()
+            }
+            track.reloadStaticData()
+            track.play()
+        } catch (_: Exception) {
+        }
+    }
+
+    private fun buildClickTrack(freqHz: Double): AudioTrack {
+        val sampleRate = 22050
+        val sampleCount = (sampleRate * 0.032).toInt()
+        val samples = ShortArray(sampleCount)
+        for (i in 0 until sampleCount) {
+            val env = exp(-i / (sampleRate * 0.007))
+            val s = sin(2.0 * PI * freqHz * i / sampleRate) * env
+            samples[i] = (s * Short.MAX_VALUE * 0.85).toInt().toShort()
+        }
+        val bufferBytes = samples.size * 2
+        val track = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+            AudioTrack.Builder()
+                .setAudioAttributes(
+                    AudioAttributes.Builder()
+                        .setUsage(AudioAttributes.USAGE_MEDIA)
+                        .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
+                        .build()
+                )
+                .setAudioFormat(
+                    AudioFormat.Builder()
+                        .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
+                        .setSampleRate(sampleRate)
+                        .setChannelMask(AudioFormat.CHANNEL_OUT_MONO)
+                        .build()
+                )
+                .setBufferSizeInBytes(bufferBytes)
+                .setTransferMode(AudioTrack.MODE_STATIC)
+                .build()
+        } else {
+            @Suppress("DEPRECATION")
+            AudioTrack(
+                AudioManager.STREAM_MUSIC,
+                sampleRate,
+                AudioFormat.CHANNEL_OUT_MONO,
+                AudioFormat.ENCODING_PCM_16BIT,
+                bufferBytes,
+                AudioTrack.MODE_STATIC,
+            )
+        }
+        track.write(samples, 0, samples.size)
+        return track
+    }
+
+    override fun onDestroy() {
+        accentTrack?.release()
+        beatTrack?.release()
+        accentTrack = null
+        beatTrack = null
+        super.onDestroy()
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -137,6 +226,14 @@ class MainActivity : FlutterActivity() {
         val cleaned = raw.replace(Regex("[\\\\/:*?\"<>|]"), "_").trim()
         val base = cleaned.ifEmpty { "documento_${System.currentTimeMillis()}.pdf" }
         val lower = base.lowercase()
-        return if (lower.endsWith(".pdf") || lower.endsWith(".epub")) base else "$base.pdf"
+        return if (lower.endsWith(".pdf") ||
+            lower.endsWith(".epub") ||
+            lower.endsWith(".musicxml") ||
+            lower.endsWith(".mxl")
+        ) {
+            base
+        } else {
+            "$base.pdf"
+        }
     }
 }

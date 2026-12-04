@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 import 'dart:math';
 
@@ -14,6 +15,7 @@ import 'package:wakelock_plus/wakelock_plus.dart';
 import '../../../../data/repositories/document_data_repository.dart';
 import '../../../../data/repositories/library_repository.dart';
 import '../../../../data/repositories/settings_repository.dart';
+import '../../../../data/services/metronome_service.dart';
 import '../../../../data/services/pdf_manipulation_service.dart';
 import '../../../../data/services/tts_service.dart';
 import '../../../../domain/models/pdf_annotation.dart';
@@ -68,6 +70,13 @@ class _PdfReaderScreenState extends State<PdfReaderScreen> {
   final TtsService _ttsService = TtsService();
   List<String>? _cachedPagesText;
   bool _showTtsBar = false;
+
+  final MetronomeService _metronome = MetronomeService();
+  final FocusNode _keyboardFocusNode = FocusNode();
+  bool _scoreMode = false;
+  bool _autoScroll = false;
+  double _autoScrollSpeed = 24;
+  Timer? _autoScrollTimer;
   bool _isExtractingTts = false;
 
   bool _showChrome = true;
@@ -177,6 +186,9 @@ class _PdfReaderScreenState extends State<PdfReaderScreen> {
 
   @override
   void dispose() {
+    _autoScrollTimer?.cancel();
+    _metronome.dispose();
+    _keyboardFocusNode.dispose();
     WakelockPlus.disable();
     SystemChrome.setPreferredOrientations(const []);
     _ttsService.dispose();
@@ -196,6 +208,90 @@ class _PdfReaderScreenState extends State<PdfReaderScreen> {
     } else if (!_ttsService.isSpeaking) {
       await _speakCurrentPage();
     }
+  }
+
+  Future<void> _toggleScoreMode() async {
+    final next = !_scoreMode;
+    setState(() {
+      _scoreMode = next;
+      if (next) {
+        _showTtsBar = false;
+      } else {
+        _autoScroll = false;
+      }
+    });
+    if (next) {
+      await _ttsService.stop();
+      try {
+        await WakelockPlus.enable();
+      } catch (_) {}
+    } else {
+      _autoScrollTimer?.cancel();
+      _metronome.stop();
+      await _applyReadingEnvironment();
+    }
+  }
+
+  void _toggleAutoScroll() {
+    setState(() => _autoScroll = !_autoScroll);
+    _autoScrollTimer?.cancel();
+    if (!_autoScroll) return;
+
+    final isHorizontal =
+        _viewModel.preferences.scrollMode == ReaderScrollMode.horizontalPaged;
+    if (isHorizontal) {
+      final intervalSec = ((100 - _autoScrollSpeed) * 0.25).round().clamp(
+        3,
+        25,
+      );
+      _autoScrollTimer = Timer.periodic(Duration(seconds: intervalSec), (_) {
+        if (_viewModel.currentPage < _viewModel.totalPages) {
+          _goToPage(_viewModel.currentPage + 1);
+        } else {
+          setState(() => _autoScroll = false);
+          _autoScrollTimer?.cancel();
+        }
+      });
+    } else {
+      _autoScrollTimer = Timer.periodic(const Duration(milliseconds: 32), (_) {
+        if (!_verticalController.hasClients) return;
+        final max = _verticalController.position.maxScrollExtent;
+        final next = _verticalController.offset + (_autoScrollSpeed * 0.032);
+        if (next >= max) {
+          _verticalController.jumpTo(max);
+          setState(() => _autoScroll = false);
+          _autoScrollTimer?.cancel();
+        } else {
+          _verticalController.jumpTo(next);
+        }
+      });
+    }
+  }
+
+  KeyEventResult _handlePedalKeyEvent(FocusNode node, KeyEvent event) {
+    if (event is! KeyDownEvent) return KeyEventResult.ignored;
+    if (ModalRoute.of(context)?.isCurrent != true) {
+      return KeyEventResult.ignored;
+    }
+    final key = event.logicalKey;
+    if (key == LogicalKeyboardKey.pageDown ||
+        key == LogicalKeyboardKey.arrowRight ||
+        key == LogicalKeyboardKey.arrowDown ||
+        key == LogicalKeyboardKey.space) {
+      if (_viewModel.currentPage < _viewModel.totalPages) {
+        _goToPage(_viewModel.currentPage + 1);
+      }
+      return KeyEventResult.handled;
+    }
+    if (key == LogicalKeyboardKey.pageUp ||
+        key == LogicalKeyboardKey.arrowLeft ||
+        key == LogicalKeyboardKey.arrowUp) {
+      if (_viewModel.currentPage > 1) {
+        _goToPage(_viewModel.currentPage - 1);
+      }
+      return KeyEventResult.handled;
+    }
+    return KeyEventResult.ignored;
   }
 
   Future<void> _speakCurrentPage() async {
@@ -1162,13 +1258,29 @@ class _PdfReaderScreenState extends State<PdfReaderScreen> {
                   maxScale: 4.5,
                   child: GestureDetector(
                     behavior: HitTestBehavior.translucent,
-                    onTap: isPanningEnabled
-                        ? () {
+                    onTapUp: isPanningEnabled
+                        ? (details) {
                             if (_viewModel.selectedAnnotationId != null) {
                               _viewModel.selectAnnotation(null);
-                            } else {
-                              setState(() => _showChrome = !_showChrome);
+                              return;
                             }
+                            if (_scoreMode && _currentZoom <= 1.05) {
+                              final width = MediaQuery.sizeOf(context).width;
+                              if (details.localPosition.dx < width * 0.22) {
+                                if (_viewModel.currentPage > 1) {
+                                  _goToPage(_viewModel.currentPage - 1);
+                                }
+                                return;
+                              }
+                              if (details.localPosition.dx > width * 0.78) {
+                                if (_viewModel.currentPage <
+                                    _viewModel.totalPages) {
+                                  _goToPage(_viewModel.currentPage + 1);
+                                }
+                                return;
+                              }
+                            }
+                            setState(() => _showChrome = !_showChrome);
                           }
                         : null,
                     onDoubleTap: isPanningEnabled
@@ -1201,144 +1313,290 @@ class _PdfReaderScreenState extends State<PdfReaderScreen> {
           );
         }
 
-        return Scaffold(
-          appBar: _showChrome ? _buildAppBar(context) : null,
-          body: Stack(
-            children: [
-              Positioned.fill(child: bodyContent),
-              if (_document != null &&
-                  (_renderingInFlight.isNotEmpty ||
-                      !_renderedPages.containsKey(_viewModel.currentPage)))
-                const Positioned(
-                  top: 0,
-                  left: 0,
-                  right: 0,
-                  child: LinearProgressIndicator(minHeight: 3),
-                ),
-              if (_showTtsBar)
-                Positioned(
-                  bottom: 12,
-                  left: 12,
-                  right: 12,
-                  child: ListenableBuilder(
-                    listenable: _ttsService,
-                    builder: (context, _) {
-                      return Card(
-                        elevation: 6,
-                        child: Padding(
-                          padding: const EdgeInsets.symmetric(
-                            horizontal: 14,
-                            vertical: 8,
-                          ),
-                          child: Row(
-                            children: [
-                              const Icon(
-                                Icons.record_voice_over_rounded,
-                                color: AppTheme.brandRed,
-                              ),
-                              const SizedBox(width: 10),
-                              Expanded(
-                                child: Column(
-                                  mainAxisSize: MainAxisSize.min,
-                                  crossAxisAlignment: CrossAxisAlignment.start,
-                                  children: [
-                                    Text(
-                                      _isExtractingTts
-                                          ? 'Preparando voz...'
-                                          : 'Lectura en voz alta • Pág. ${_viewModel.currentPage}',
-                                      style: const TextStyle(
-                                        fontSize: 13,
-                                        fontWeight: FontWeight.w700,
+        return Focus(
+          focusNode: _keyboardFocusNode,
+          autofocus: true,
+          onKeyEvent: _handlePedalKeyEvent,
+          child: Scaffold(
+            appBar: _showChrome ? _buildAppBar(context) : null,
+            body: Stack(
+              children: [
+                Positioned.fill(child: bodyContent),
+                if (_document != null &&
+                    (_renderingInFlight.isNotEmpty ||
+                        !_renderedPages.containsKey(_viewModel.currentPage)))
+                  const Positioned(
+                    top: 0,
+                    left: 0,
+                    right: 0,
+                    child: LinearProgressIndicator(minHeight: 3),
+                  ),
+                if (_scoreMode)
+                  Positioned(
+                    bottom: 12,
+                    left: 12,
+                    right: 12,
+                    child: _buildScoreModeBar(context),
+                  ),
+                if (_showTtsBar)
+                  Positioned(
+                    bottom: 12,
+                    left: 12,
+                    right: 12,
+                    child: ListenableBuilder(
+                      listenable: _ttsService,
+                      builder: (context, _) {
+                        return Card(
+                          elevation: 6,
+                          child: Padding(
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 14,
+                              vertical: 8,
+                            ),
+                            child: Row(
+                              children: [
+                                const Icon(
+                                  Icons.record_voice_over_rounded,
+                                  color: AppTheme.brandRed,
+                                ),
+                                const SizedBox(width: 10),
+                                Expanded(
+                                  child: Column(
+                                    mainAxisSize: MainAxisSize.min,
+                                    crossAxisAlignment:
+                                        CrossAxisAlignment.start,
+                                    children: [
+                                      Text(
+                                        _isExtractingTts
+                                            ? 'Preparando voz...'
+                                            : 'Lectura en voz alta • Pág. ${_viewModel.currentPage}',
+                                        style: const TextStyle(
+                                          fontSize: 13,
+                                          fontWeight: FontWeight.w700,
+                                        ),
                                       ),
-                                    ),
-                                    Row(
-                                      children: [
-                                        const Text(
-                                          'Velocidad:',
-                                          style: TextStyle(fontSize: 11),
-                                        ),
-                                        Expanded(
-                                          child: Slider(
-                                            value: _ttsService.rate,
-                                            min: 0.25,
-                                            max: 0.85,
-                                            onChanged: (v) {
-                                              _ttsService.setRate(v);
-                                              _viewModel.setTtsRate(v);
-                                            },
+                                      Row(
+                                        children: [
+                                          const Text(
+                                            'Velocidad:',
+                                            style: TextStyle(fontSize: 11),
                                           ),
-                                        ),
-                                      ],
-                                    ),
-                                  ],
+                                          Expanded(
+                                            child: Slider(
+                                              value: _ttsService.rate,
+                                              min: 0.25,
+                                              max: 0.85,
+                                              onChanged: (v) {
+                                                _ttsService.setRate(v);
+                                                _viewModel.setTtsRate(v);
+                                              },
+                                            ),
+                                          ),
+                                        ],
+                                      ),
+                                    ],
+                                  ),
                                 ),
-                              ),
-                              IconButton.filled(
-                                tooltip: _ttsService.isSpeaking
-                                    ? 'Detener'
-                                    : 'Reproducir página',
-                                onPressed: _isExtractingTts
-                                    ? null
-                                    : () {
-                                        if (_ttsService.isSpeaking) {
-                                          _ttsService.stop();
-                                        } else {
-                                          _speakCurrentPage();
-                                        }
-                                      },
-                                icon: Icon(
-                                  _ttsService.isSpeaking
-                                      ? Icons.stop_rounded
-                                      : Icons.play_arrow_rounded,
+                                IconButton.filled(
+                                  tooltip: _ttsService.isSpeaking
+                                      ? 'Detener'
+                                      : 'Reproducir página',
+                                  onPressed: _isExtractingTts
+                                      ? null
+                                      : () {
+                                          if (_ttsService.isSpeaking) {
+                                            _ttsService.stop();
+                                          } else {
+                                            _speakCurrentPage();
+                                          }
+                                        },
+                                  icon: Icon(
+                                    _ttsService.isSpeaking
+                                        ? Icons.stop_rounded
+                                        : Icons.play_arrow_rounded,
+                                  ),
                                 ),
-                              ),
-                              IconButton(
-                                tooltip: 'Cerrar lectura en voz alta',
-                                onPressed: _toggleTtsBar,
-                                icon: const Icon(Icons.close_rounded),
-                              ),
-                            ],
+                                IconButton(
+                                  tooltip: 'Cerrar lectura en voz alta',
+                                  onPressed: _toggleTtsBar,
+                                  icon: const Icon(Icons.close_rounded),
+                                ),
+                              ],
+                            ),
                           ),
-                        ),
-                      );
-                    },
-                  ),
-                ),
-              if (_currentZoom > 1.05)
-                Positioned(
-                  top: 12,
-                  right: 12,
-                  child: ActionChip(
-                    avatar: const Icon(Icons.zoom_out_map_rounded, size: 16),
-                    label: Text(
-                      '${_currentZoom.toStringAsFixed(1)}x • Restablecer',
+                        );
+                      },
                     ),
-                    onPressed: () {
-                      _zoomController.value = Matrix4.identity();
-                    },
                   ),
-                ),
-              if (_viewModel.isExporting)
-                Container(
-                  color: Colors.black45,
-                  alignment: Alignment.center,
-                  child: const Card(
-                    child: Padding(
-                      padding: EdgeInsets.all(24),
-                      child: Column(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          CircularProgressIndicator(),
-                          SizedBox(height: 14),
-                          Text('Generando copia PDF con tus cambios...'),
-                        ],
+                if (_currentZoom > 1.05)
+                  Positioned(
+                    top: 12,
+                    right: 12,
+                    child: ActionChip(
+                      avatar: const Icon(Icons.zoom_out_map_rounded, size: 16),
+                      label: Text(
+                        '${_currentZoom.toStringAsFixed(1)}x • Restablecer',
+                      ),
+                      onPressed: () {
+                        _zoomController.value = Matrix4.identity();
+                      },
+                    ),
+                  ),
+                if (_viewModel.isExporting)
+                  Container(
+                    color: Colors.black45,
+                    alignment: Alignment.center,
+                    child: const Card(
+                      child: Padding(
+                        padding: EdgeInsets.all(24),
+                        child: Column(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            CircularProgressIndicator(),
+                            SizedBox(height: 14),
+                            Text('Generando copia PDF con tus cambios...'),
+                          ],
+                        ),
                       ),
                     ),
                   ),
-                ),
-            ],
+              ],
+            ),
+            bottomNavigationBar: _showChrome ? _buildBottomBars(context) : null,
           ),
-          bottomNavigationBar: _showChrome ? _buildBottomBars(context) : null,
+        );
+      },
+    );
+  }
+
+  Widget _buildScoreModeBar(BuildContext context) {
+    return ListenableBuilder(
+      listenable: _metronome,
+      builder: (context, _) {
+        return Card(
+          elevation: 8,
+          child: Padding(
+            padding: const EdgeInsets.fromLTRB(12, 8, 8, 8),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Row(
+                  children: [
+                    IconButton.filledTonal(
+                      tooltip: _metronome.isPlaying
+                          ? 'Detener metrónomo'
+                          : 'Iniciar metrónomo',
+                      onPressed: _metronome.toggle,
+                      icon: Icon(
+                        _metronome.isPlaying
+                            ? Icons.stop_rounded
+                            : Icons.play_arrow_rounded,
+                      ),
+                    ),
+                    const SizedBox(width: 4),
+                    IconButton(
+                      visualDensity: VisualDensity.compact,
+                      tooltip: 'Bajar BPM',
+                      onPressed: () => _metronome.setBpm(_metronome.bpm - 5),
+                      icon: const Icon(Icons.remove_circle_outline_rounded),
+                    ),
+                    Text(
+                      '${_metronome.bpm}',
+                      style: const TextStyle(
+                        fontWeight: FontWeight.w800,
+                        fontSize: 15,
+                      ),
+                    ),
+                    IconButton(
+                      visualDensity: VisualDensity.compact,
+                      tooltip: 'Subir BPM',
+                      onPressed: () => _metronome.setBpm(_metronome.bpm + 5),
+                      icon: const Icon(Icons.add_circle_outline_rounded),
+                    ),
+                    TextButton(
+                      style: TextButton.styleFrom(
+                        padding: const EdgeInsets.symmetric(horizontal: 6),
+                        minimumSize: const Size(0, 32),
+                      ),
+                      onPressed: _metronome.tapTempo,
+                      child: const Text('TAP'),
+                    ),
+                    PopupMenuButton<int>(
+                      tooltip: 'Compás',
+                      onSelected: _metronome.setBeatsPerMeasure,
+                      itemBuilder: (_) => const [
+                        PopupMenuItem(value: 2, child: Text('2/4')),
+                        PopupMenuItem(value: 3, child: Text('3/4')),
+                        PopupMenuItem(value: 4, child: Text('4/4')),
+                        PopupMenuItem(value: 6, child: Text('6/8')),
+                      ],
+                      child: Chip(
+                        visualDensity: VisualDensity.compact,
+                        label: Text(
+                          _metronome.beatsPerMeasure == 6
+                              ? '6/8'
+                              : '${_metronome.beatsPerMeasure}/4',
+                          style: const TextStyle(fontSize: 11),
+                        ),
+                      ),
+                    ),
+                    const Spacer(),
+                    for (var b = 1; b <= _metronome.beatsPerMeasure; b++)
+                      Container(
+                        width: 8,
+                        height: 8,
+                        margin: const EdgeInsets.symmetric(horizontal: 1.5),
+                        decoration: BoxDecoration(
+                          shape: BoxShape.circle,
+                          color: _metronome.currentBeat == b
+                              ? (b == 1
+                                    ? AppTheme.brandRed
+                                    : Theme.of(context).colorScheme.primary)
+                              : Theme.of(context).colorScheme.outlineVariant,
+                        ),
+                      ),
+                    IconButton(
+                      visualDensity: VisualDensity.compact,
+                      tooltip: 'Salir de Modo Partitura',
+                      onPressed: _toggleScoreMode,
+                      icon: const Icon(Icons.close_rounded),
+                    ),
+                  ],
+                ),
+                Row(
+                  children: [
+                    FilledButton.tonalIcon(
+                      onPressed: _toggleAutoScroll,
+                      icon: Icon(
+                        _autoScroll
+                            ? Icons.pause_rounded
+                            : Icons.vertical_align_bottom_rounded,
+                        size: 18,
+                      ),
+                      label: Text(_autoScroll ? 'Pausar' : 'Auto-scroll'),
+                    ),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: Slider(
+                        value: _autoScrollSpeed,
+                        min: 10,
+                        max: 90,
+                        onChanged: (v) {
+                          setState(() => _autoScrollSpeed = v);
+                          if (_autoScroll &&
+                              _viewModel.preferences.scrollMode ==
+                                  ReaderScrollMode.horizontalPaged) {
+                            _toggleAutoScroll();
+                            _toggleAutoScroll();
+                          }
+                        },
+                      ),
+                    ),
+                  ],
+                ),
+              ],
+            ),
+          ),
         );
       },
     );
@@ -1353,6 +1611,14 @@ class _PdfReaderScreenState extends State<PdfReaderScreen> {
         style: const TextStyle(fontSize: 16),
       ),
       actions: [
+        IconButton(
+          tooltip: 'Modo Partitura (Beta)',
+          onPressed: _toggleScoreMode,
+          icon: Icon(
+            _scoreMode ? Icons.music_note_rounded : Icons.music_note_outlined,
+            color: _scoreMode ? AppTheme.brandRed : null,
+          ),
+        ),
         IconButton(
           tooltip: 'Leer en voz alta (Text Aloud)',
           onPressed: _toggleTtsBar,

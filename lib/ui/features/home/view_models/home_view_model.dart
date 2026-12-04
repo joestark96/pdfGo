@@ -25,6 +25,7 @@ class HomeViewModel extends ChangeNotifier {
     'Trabajo',
     'Escuela',
     'Libros',
+    'Partituras',
     'Personal',
   ];
 

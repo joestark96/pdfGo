@@ -8,6 +8,7 @@ import 'package:libre_pdf/data/repositories/library_repository.dart';
 import 'package:libre_pdf/data/repositories/settings_repository.dart';
 import 'package:libre_pdf/data/services/intent_service.dart';
 import 'package:libre_pdf/data/services/local_storage_service.dart';
+import 'package:libre_pdf/data/services/musicxml_parser.dart';
 import 'package:libre_pdf/data/services/pdf_manipulation_service.dart';
 import 'package:libre_pdf/domain/models/pdf_annotation.dart';
 import 'package:libre_pdf/domain/models/pdf_book_entry.dart';
@@ -194,6 +195,47 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('Comprimir PDF'), findsOneWidget);
     expect(find.text('Marca de agua'), findsOneWidget);
+    await tester.drag(find.text('Comprimir PDF'), const Offset(0, -250));
+    await tester.pumpAndSettle();
+    expect(find.text('Partituras y MusicXML (Beta)'), findsOneWidget);
     expect(find.text('Mis Firmas'), findsOneWidget);
+  });
+
+  test('MusicXmlParser parses basic score-partwise XML cleanly', () {
+    const sampleXml = '''
+<score-partwise version="3.1">
+  <work><work-title>Vals de prueba</work-title></work>
+  <identification><creator type="composer">J. Martinez</creator></identification>
+  <part-list>
+    <score-part id="P1"><part-name>Piano</part-name></score-part>
+  </part-list>
+  <part id="P1">
+    <measure number="1">
+      <attributes>
+        <key><fifths>1</fifths></key>
+        <time><beats>3</beats><beat-type>4</beat-type></time>
+        <clef><sign>G</sign><line>2</line></clef>
+      </attributes>
+      <sound tempo="120"/>
+      <harmony><root><root-step>G</root-step></root><kind>major</kind></harmony>
+      <note><pitch><step>G</step><octave>4</octave></pitch><type>quarter</type></note>
+      <note><rest/><type>half</type></note>
+    </measure>
+  </part>
+</score-partwise>
+''';
+    final score = const MusicXmlParser().parseXmlString(sampleXml);
+    expect(score.title, equals('Vals de prueba'));
+    expect(score.composer, equals('J. Martinez'));
+    expect(score.initialTempo, equals(120));
+    expect(score.parts, hasLength(1));
+    final measure = score.parts.first.measures.first;
+    expect(measure.fifths, equals(1));
+    expect(measure.beats, equals(3));
+    expect(measure.beatType, equals(4));
+    expect(measure.harmonies.first.label, equals('G'));
+    expect(measure.notes, hasLength(2));
+    expect(measure.notes.first.step, equals('G'));
+    expect(measure.notes.last.isRest, isTrue);
   });
 }

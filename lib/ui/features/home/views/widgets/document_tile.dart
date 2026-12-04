@@ -34,12 +34,21 @@ class DocumentTile extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final isEpub = entry.isEpub;
-    final badgeColor = isEpub ? const Color(0xFF0F766E) : AppTheme.brandRed;
+    final isMusicXml = entry.isMusicXml;
+    final badgeColor = isEpub
+        ? const Color(0xFF0F766E)
+        : isMusicXml
+        ? const Color(0xFF7C3AED)
+        : AppTheme.brandRed;
     final hasProgress = entry.pageCount > 0;
     final subtitleText = [
       Formatters.fileSize(entry.sizeBytes),
       if (hasProgress)
-        '${isEpub ? 'Cap.' : 'Pág.'} ${entry.lastPage}/${entry.pageCount}',
+        '${isEpub
+            ? 'Cap.'
+            : isMusicXml
+            ? 'Comp.'
+            : 'Pág.'} ${entry.lastPage}/${entry.pageCount}',
       Formatters.shortDate(entry.lastOpenedAt),
     ].join(' • ');
 
@@ -65,13 +74,19 @@ class DocumentTile extends StatelessWidget {
                     Icon(
                       isEpub
                           ? Icons.menu_book_rounded
+                          : isMusicXml
+                          ? Icons.music_note_rounded
                           : Icons.picture_as_pdf_rounded,
                       color: badgeColor,
                       size: 22,
                     ),
                     const SizedBox(height: 2),
                     Text(
-                      isEpub ? 'EPUB' : 'PDF',
+                      isEpub
+                          ? 'EPUB'
+                          : isMusicXml
+                          ? 'MXL'
+                          : 'PDF',
                       style: TextStyle(
                         fontSize: 9,
                         fontWeight: FontWeight.w800,
@@ -181,7 +196,13 @@ class DocumentTile extends StatelessWidget {
                     value: DocumentTileAction.share,
                     child: ListTile(
                       leading: const Icon(Icons.share_outlined),
-                      title: Text(isEpub ? 'Compartir EPUB' : 'Compartir PDF'),
+                      title: Text(
+                        isEpub
+                            ? 'Compartir EPUB'
+                            : isMusicXml
+                            ? 'Compartir Partitura'
+                            : 'Compartir PDF',
+                      ),
                       dense: true,
                       contentPadding: EdgeInsets.zero,
                     ),
@@ -204,7 +225,7 @@ class DocumentTile extends StatelessWidget {
                       contentPadding: EdgeInsets.zero,
                     ),
                   ),
-                  if (!isEpub) ...[
+                  if (!isEpub && !isMusicXml) ...[
                     const PopupMenuDivider(),
                     const PopupMenuItem(
                       value: DocumentTileAction.extractPages,

@@ -23,6 +23,9 @@ class PdfBookEntry {
   final String tag;
 
   bool get isEpub => path.toLowerCase().endsWith('.epub');
+  bool get isMusicXml =>
+      path.toLowerCase().endsWith('.musicxml') ||
+      path.toLowerCase().endsWith('.mxl');
 
   double get readingProgress {
     if (pageCount <= 0) return 0;

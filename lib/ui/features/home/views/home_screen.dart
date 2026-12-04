@@ -14,6 +14,7 @@ import '../../../../domain/models/pdf_book_entry.dart';
 import '../../../core/app_theme.dart';
 import '../../../core/formatters.dart';
 import '../../reader/views/epub_reader_screen.dart';
+import '../../reader/views/musicxml_reader_screen.dart';
 import '../../reader/views/pdf_reader_screen.dart';
 import '../../tools/views/compress_pdf_screen.dart';
 import '../../tools/views/merge_pdf_screen.dart';
@@ -48,7 +49,7 @@ class HomeScreen extends StatefulWidget {
 }
 
 class _HomeScreenState extends State<HomeScreen> {
-  static const String _appVersion = '1.0.4';
+  static const String _appVersion = '1.0.5';
   int _selectedTab = 0;
   bool _isSearching = false;
   bool _isImportingPdf = false;
@@ -111,13 +112,24 @@ class _HomeScreenState extends State<HomeScreen> {
   Future<void> _openPdf(String filePath) async {
     final entry = await widget.viewModel.registerOpenedFile(filePath);
     if (!mounted) return;
-    final isEpub = filePath.toLowerCase().endsWith('.epub');
+    final lower = filePath.toLowerCase();
+    final isEpub = lower.endsWith('.epub');
+    final isMusicXml =
+        lower.endsWith('.musicxml') ||
+        lower.endsWith('.mxl') ||
+        lower.endsWith('.xml');
     await Navigator.of(context).push<void>(
       MaterialPageRoute(
         builder: (_) => isEpub
             ? EpubReaderScreen(
                 filePath: filePath,
                 initialChapter: entry?.lastPage ?? 1,
+                libraryRepository: widget.libraryRepository,
+                settingsRepository: widget.settingsRepository,
+              )
+            : isMusicXml
+            ? MusicXmlReaderScreen(
+                filePath: filePath,
                 libraryRepository: widget.libraryRepository,
                 settingsRepository: widget.settingsRepository,
               )
@@ -908,6 +920,14 @@ class _HomeScreenState extends State<HomeScreen> {
         subtitle:
             'Estampa texto diagonal (ej. CONFIDENCIAL o tu nombre) en todo el PDF.',
         onTap: () => _openToolRequiringSinglePdf(kind: _PdfToolKind.watermark),
+      ),
+      (
+        icon: Icons.music_note_rounded,
+        color: const Color(0xFF9333EA),
+        title: 'Partituras y MusicXML (Beta)',
+        subtitle:
+            'Abre archivos .musicxml / .mxl o usa el Modo Partitura con metrónomo y auto-scroll en PDF.',
+        onTap: _pickAndOpenPdf,
       ),
       (
         icon: Icons.draw_rounded,

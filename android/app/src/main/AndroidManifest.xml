@@ -24,7 +24,7 @@
                 <category android:name="android.intent.category.LAUNCHER"/>
             </intent-filter>
 
-            <!-- "Abrir con..." para archivos PDF y EPUB -->
+            <!-- "Abrir con..." para archivos PDF, EPUB y MusicXML -->
             <intent-filter>
                 <action android:name="android.intent.action.VIEW" />
                 <category android:name="android.intent.category.DEFAULT" />
@@ -33,14 +33,18 @@
                 <data android:scheme="file" />
                 <data android:mimeType="application/pdf" />
                 <data android:mimeType="application/epub+zip" />
+                <data android:mimeType="application/vnd.recordare.musicxml+xml" />
+                <data android:mimeType="application/vnd.recordare.musicxml" />
             </intent-filter>
 
-            <!-- Compartir un PDF o EPUB hacia pdfGo! -->
+            <!-- Compartir un PDF, EPUB o MusicXML hacia pdfGo! -->
             <intent-filter>
                 <action android:name="android.intent.action.SEND" />
                 <category android:name="android.intent.category.DEFAULT" />
                 <data android:mimeType="application/pdf" />
                 <data android:mimeType="application/epub+zip" />
+                <data android:mimeType="application/vnd.recordare.musicxml+xml" />
+                <data android:mimeType="application/vnd.recordare.musicxml" />
             </intent-filter>
 
             <!-- Compartir múltiples PDFs hacia LibrePDF (ej. para unirlos) -->

@@ -185,7 +185,9 @@ class LibraryRepository {
     try {
       final file = await FilePicker.pickFile(
         type: FileType.custom,
-        allowedExtensions: includeEpub ? const ['pdf', 'epub'] : const ['pdf'],
+        allowedExtensions: includeEpub
+            ? const ['pdf', 'epub', 'musicxml', 'mxl', 'xml']
+            : const ['pdf'],
         onFileLoading: (status) {
           onLoadingChanged?.call(status == FilePickerStatus.picking);
         },
