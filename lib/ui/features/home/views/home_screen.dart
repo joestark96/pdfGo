@@ -46,6 +46,7 @@ class HomeScreen extends StatefulWidget {
 class _HomeScreenState extends State<HomeScreen> {
   int _selectedTab = 0;
   bool _isSearching = false;
+  bool _isImportingPdf = false;
   final TextEditingController _searchController = TextEditingController();
   StreamSubscription<List<String>>? _intentSub;
 
@@ -123,9 +124,21 @@ class _HomeScreenState extends State<HomeScreen> {
   }
 
   Future<void> _pickAndOpenPdf() async {
-    final path = await widget.viewModel.pickAndRegisterPdf();
-    if (path != null && mounted) {
-      await _openPdf(path);
+    if (_isImportingPdf) return;
+    try {
+      final path = await widget.viewModel.pickSinglePdf(
+        onLoadingChanged: (isLoading) {
+          if (mounted) setState(() => _isImportingPdf = isLoading);
+        },
+      );
+      if (path != null && mounted) {
+        setState(() => _isImportingPdf = true);
+        await _openPdf(path);
+      }
+    } finally {
+      if (mounted && _isImportingPdf) {
+        setState(() => _isImportingPdf = false);
+      }
     }
   }
 
@@ -443,29 +456,96 @@ class _HomeScreenState extends State<HomeScreen> {
               ),
             ],
           ),
-          body: widget.viewModel.isLoading
-              ? const Center(child: CircularProgressIndicator())
-              : IndexedStack(
-                  index: _selectedTab,
-                  children: [
-                    _buildBookList(
-                      books: widget.viewModel.books,
-                      emptyIcon: Icons.history_rounded,
-                      emptyTitle: 'Sin documentos recientes',
-                      emptySubtitle:
-                          'Toca el botón "Abrir PDF" o usa "Abrir con pdfGo!" desde WhatsApp o Archivos.',
+          body: Stack(
+            children: [
+              Positioned.fill(
+                child: widget.viewModel.isLoading
+                    ? const Center(child: CircularProgressIndicator())
+                    : IndexedStack(
+                        index: _selectedTab,
+                        children: [
+                          _buildBookList(
+                            books: widget.viewModel.books,
+                            emptyIcon: Icons.history_rounded,
+                            emptyTitle: 'Sin documentos recientes',
+                            emptySubtitle:
+                                'Toca el botón "Abrir PDF" o usa "Abrir con pdfGo!" desde WhatsApp o Archivos.',
+                          ),
+                          _buildBookList(
+                            books: widget.viewModel.favoriteBooks,
+                            emptyIcon: Icons.star_border_rounded,
+                            emptyTitle: 'Sin favoritos',
+                            emptySubtitle:
+                                'Marca con una estrella los documentos que consultas con frecuencia.',
+                          ),
+                          _buildFilesTab(),
+                          _buildToolsTab(),
+                        ],
+                      ),
+              ),
+              if (_isImportingPdf)
+                Container(
+                  color: Colors.black45,
+                  alignment: Alignment.center,
+                  padding: const EdgeInsets.all(28),
+                  child: ConstrainedBox(
+                    constraints: const BoxConstraints(maxWidth: 320),
+                    child: Card(
+                      child: Padding(
+                        padding: const EdgeInsets.all(24),
+                        child: Column(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Container(
+                              width: 52,
+                              height: 52,
+                              decoration: BoxDecoration(
+                                color: AppTheme.brandRed.withValues(
+                                  alpha: 0.12,
+                                ),
+                                borderRadius: BorderRadius.circular(14),
+                              ),
+                              child: const Icon(
+                                Icons.picture_as_pdf_rounded,
+                                color: AppTheme.brandRed,
+                                size: 28,
+                              ),
+                            ),
+                            const SizedBox(height: 14),
+                            const Text(
+                              'Cargando archivo PDF...',
+                              textAlign: TextAlign.center,
+                              style: TextStyle(
+                                fontSize: 15,
+                                fontWeight: FontWeight.w700,
+                              ),
+                            ),
+                            const SizedBox(height: 6),
+                            Text(
+                              'Preparando el libro seleccionado para abrirlo.',
+                              textAlign: TextAlign.center,
+                              style: TextStyle(
+                                fontSize: 13,
+                                color: Theme.of(
+                                  context,
+                                ).colorScheme.onSurfaceVariant,
+                              ),
+                            ),
+                            const SizedBox(height: 16),
+                            const ClipRRect(
+                              borderRadius: BorderRadius.all(
+                                Radius.circular(8),
+                              ),
+                              child: LinearProgressIndicator(minHeight: 5),
+                            ),
+                          ],
+                        ),
+                      ),
                     ),
-                    _buildBookList(
-                      books: widget.viewModel.favoriteBooks,
-                      emptyIcon: Icons.star_border_rounded,
-                      emptyTitle: 'Sin favoritos',
-                      emptySubtitle:
-                          'Marca con una estrella los documentos que consultas con frecuencia.',
-                    ),
-                    _buildFilesTab(),
-                    _buildToolsTab(),
-                  ],
+                  ),
                 ),
+            ],
+          ),
           floatingActionButton: FloatingActionButton.extended(
             onPressed: _pickAndOpenPdf,
             icon: const Icon(Icons.folder_open_rounded),

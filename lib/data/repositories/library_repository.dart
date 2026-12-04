@@ -165,12 +165,21 @@ class LibraryRepository {
     return List.unmodifiable(books);
   }
 
-  Future<String?> pickSinglePdfFile() async {
-    final file = await FilePicker.pickFile(
-      type: FileType.custom,
-      allowedExtensions: const ['pdf'],
-    );
-    return file?.path;
+  Future<String?> pickSinglePdfFile({
+    void Function(bool isLoading)? onLoadingChanged,
+  }) async {
+    try {
+      final file = await FilePicker.pickFile(
+        type: FileType.custom,
+        allowedExtensions: const ['pdf'],
+        onFileLoading: (status) {
+          onLoadingChanged?.call(status == FilePickerStatus.picking);
+        },
+      );
+      return file?.path;
+    } finally {
+      onLoadingChanged?.call(false);
+    }
   }
 
   Future<List<String>> pickMultiplePdfFiles() async {

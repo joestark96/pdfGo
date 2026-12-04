@@ -86,11 +86,12 @@ class HomeViewModel extends ChangeNotifier {
     notifyListeners();
   }
 
-  Future<String?> pickAndRegisterPdf() async {
-    final path = await _libraryRepository.pickSinglePdfFile();
-    if (path == null) return null;
-    await registerOpenedFile(path);
-    return path;
+  Future<String?> pickSinglePdf({
+    void Function(bool isLoading)? onLoadingChanged,
+  }) {
+    return _libraryRepository.pickSinglePdfFile(
+      onLoadingChanged: onLoadingChanged,
+    );
   }
 
   Future<PdfBookEntry?> registerOpenedFile(
