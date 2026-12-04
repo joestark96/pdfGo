@@ -529,6 +529,57 @@ class PdfManipulationService {
             canvas.drawPath(path, paint);
           }
 
+        case AnnotationType.rect:
+          final b = ann.bounds;
+          if (b == null) continue;
+          final paint = Paint()
+            ..color = ann.color
+            ..strokeWidth = ann.strokeWidth * scaleFactor
+            ..style = PaintingStyle.stroke;
+          canvas.drawRRect(
+            RRect.fromRectAndRadius(
+              b.toRect(pageSize),
+              Radius.circular(3 * scaleFactor),
+            ),
+            paint,
+          );
+
+        case AnnotationType.circle:
+          final b = ann.bounds;
+          if (b == null) continue;
+          final paint = Paint()
+            ..color = ann.color
+            ..strokeWidth = ann.strokeWidth * scaleFactor
+            ..style = PaintingStyle.stroke;
+          canvas.drawOval(b.toRect(pageSize), paint);
+
+        case AnnotationType.arrow:
+          if (ann.points.length < 2) continue;
+          final p1 = ann.points.first.toOffset(pageSize);
+          final p2 = ann.points.last.toOffset(pageSize);
+          final paint = Paint()
+            ..color = ann.color
+            ..strokeWidth = ann.strokeWidth * scaleFactor
+            ..strokeCap = StrokeCap.round
+            ..style = PaintingStyle.stroke;
+          canvas.drawLine(p1, p2, paint);
+          final angle = atan2(p2.dy - p1.dy, p2.dx - p1.dx);
+          final headLen = max(
+            12.0 * scaleFactor,
+            ann.strokeWidth * scaleFactor * 3.2,
+          );
+          const spread = 0.45;
+          final h1 = Offset(
+            p2.dx - headLen * cos(angle - spread),
+            p2.dy - headLen * sin(angle - spread),
+          );
+          final h2 = Offset(
+            p2.dx - headLen * cos(angle + spread),
+            p2.dy - headLen * sin(angle + spread),
+          );
+          canvas.drawLine(p2, h1, paint);
+          canvas.drawLine(p2, h2, paint);
+
         case AnnotationType.stickyNote:
           final b = ann.bounds;
           if (b == null) continue;
@@ -835,6 +886,188 @@ class PdfManipulationService {
         ),
       ],
     );
+  }
+
+  /// Compresses an existing PDF offline by re-encoding pages at the chosen scale & JPEG quality.
+  Future<File> compressPdf({
+    required String sourcePath,
+    required Directory outputDir,
+    required String outputBaseName,
+    int jpegQuality = 60,
+    double maxScale = 1.4,
+  }) async {
+    final targetFile = _uniquePdfFile(outputDir, outputBaseName);
+    final outDoc = pw.Document();
+    final srcDoc = await pdfx.PdfDocument.openFile(sourcePath);
+
+    try {
+      for (var i = 1; i <= srcDoc.pagesCount; i++) {
+        final page = await srcDoc.getPage(i);
+        try {
+          final maxDim = max(page.width * maxScale, page.height * maxScale);
+          final effectiveScale = maxDim > 1800
+              ? 1800 / max(page.width, page.height)
+              : maxScale;
+          final renderW = max(1.0, page.width * effectiveScale);
+          final renderH = max(1.0, page.height * effectiveScale);
+          final pageImage = await page.render(
+            width: renderW,
+            height: renderH,
+            format: pdfx.PdfPageImageFormat.jpeg,
+            backgroundColor: '#FFFFFF',
+            quality: jpegQuality.clamp(25, 95),
+          );
+          if (pageImage != null) {
+            _addJpegPageToPwDoc(
+              outDoc: outDoc,
+              jpegBytes: pageImage.bytes,
+              widthPts: page.width.toDouble(),
+              heightPts: page.height.toDouble(),
+            );
+          }
+        } finally {
+          await page.close();
+        }
+      }
+    } finally {
+      await srcDoc.close();
+    }
+
+    final bytes = await outDoc.save();
+    await targetFile.writeAsBytes(bytes, flush: true);
+    return targetFile;
+  }
+
+  /// Converts camera scans or gallery images into a multi-page PDF.
+  Future<File> imagesToPdf({
+    required List<String> imagePaths,
+    required Directory outputDir,
+    required String outputBaseName,
+    bool scanEnhance = false,
+  }) async {
+    if (imagePaths.isEmpty) {
+      throw ArgumentError('Selecciona o escanea al menos una imagen.');
+    }
+
+    final targetFile = _uniquePdfFile(outputDir, outputBaseName);
+    final outDoc = pw.Document();
+
+    for (final path in imagePaths) {
+      final rawBytes = await File(path).readAsBytes();
+      var decoded = img.decodeImage(rawBytes);
+      if (decoded == null) continue;
+
+      if (decoded.width > 1800 || decoded.height > 1800) {
+        decoded = decoded.width >= decoded.height
+            ? img.copyResize(decoded, width: 1800)
+            : img.copyResize(decoded, height: 1800);
+      }
+
+      if (scanEnhance) {
+        decoded = img.grayscale(decoded);
+        decoded = img.adjustColor(decoded, contrast: 1.55, brightness: 1.08);
+      }
+
+      final jpgBytes = Uint8List.fromList(img.encodeJpg(decoded, quality: 88));
+      final memImg = pw.MemoryImage(jpgBytes);
+      final isLandscape = decoded.width > decoded.height;
+      final pageFormat = isLandscape
+          ? dart_pdf.PdfPageFormat.letter.landscape
+          : dart_pdf.PdfPageFormat.letter;
+
+      outDoc.addPage(
+        pw.Page(
+          pageFormat: pageFormat,
+          margin: const pw.EdgeInsets.all(16),
+          build: (_) =>
+              pw.Center(child: pw.Image(memImg, fit: pw.BoxFit.contain)),
+        ),
+      );
+    }
+
+    final bytes = await outDoc.save();
+    await targetFile.writeAsBytes(bytes, flush: true);
+    return targetFile;
+  }
+
+  /// Adds a diagonal watermark across every page of a PDF offline.
+  Future<File> addWatermarkToPdf({
+    required String sourcePath,
+    required String watermarkText,
+    required Directory outputDir,
+    required String outputBaseName,
+    double opacity = 0.25,
+    Color color = const Color(0xFFD32F2F),
+  }) async {
+    final cleanText = watermarkText.trim();
+    if (cleanText.isEmpty) {
+      throw ArgumentError('Ingresa el texto de la marca de agua.');
+    }
+
+    final targetFile = _uniquePdfFile(outputDir, outputBaseName);
+    final outDoc = pw.Document();
+    final srcDoc = await pdfx.PdfDocument.openFile(sourcePath);
+
+    try {
+      for (var i = 1; i <= srcDoc.pagesCount; i++) {
+        final page = await srcDoc.getPage(i);
+        try {
+          final rendered = await _renderPdfxPageJpeg(page);
+          final memImage = pw.MemoryImage(rendered.bytes);
+          final wmColor = dart_pdf.PdfColor(
+            color.r,
+            color.g,
+            color.b,
+            opacity.clamp(0.08, 0.8),
+          );
+          final fontSize = max(
+            24.0,
+            min(rendered.widthPts, rendered.heightPts) * 0.085,
+          );
+
+          outDoc.addPage(
+            pw.Page(
+              pageFormat: dart_pdf.PdfPageFormat(
+                rendered.widthPts,
+                rendered.heightPts,
+              ),
+              margin: pw.EdgeInsets.zero,
+              build: (_) => pw.Stack(
+                children: [
+                  pw.Positioned.fill(
+                    child: pw.Image(memImage, fit: pw.BoxFit.fill),
+                  ),
+                  pw.Positioned.fill(
+                    child: pw.Center(
+                      child: pw.Transform.rotate(
+                        angle: 0.62,
+                        child: pw.Text(
+                          cleanText,
+                          textAlign: pw.TextAlign.center,
+                          style: pw.TextStyle(
+                            fontSize: fontSize,
+                            fontWeight: pw.FontWeight.bold,
+                            color: wmColor,
+                          ),
+                        ),
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          );
+        } finally {
+          await page.close();
+        }
+      }
+    } finally {
+      await srcDoc.close();
+    }
+
+    final bytes = await outDoc.save();
+    await targetFile.writeAsBytes(bytes, flush: true);
+    return targetFile;
   }
 
   File _uniquePdfFile(Directory dir, String rawBaseName) {

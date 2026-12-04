@@ -146,6 +146,19 @@ class LibraryRepository {
     return List.unmodifiable(books);
   }
 
+  Future<List<PdfBookEntry>> setTag(String filePath, String tag) async {
+    final books = List<PdfBookEntry>.from(_cache ?? await loadBooks());
+    final canonicalTarget = p.canonicalize(filePath);
+    final idx = books.indexWhere(
+      (b) => p.canonicalize(b.path) == canonicalTarget,
+    );
+    if (idx >= 0) {
+      books[idx] = books[idx].copyWith(tag: tag.trim());
+      await _persist(books);
+    }
+    return List.unmodifiable(books);
+  }
+
   Future<List<PdfBookEntry>> removeFromLibrary(
     String filePath, {
     bool deleteFromDisk = false,
@@ -166,12 +179,13 @@ class LibraryRepository {
   }
 
   Future<String?> pickSinglePdfFile({
+    bool includeEpub = false,
     void Function(bool isLoading)? onLoadingChanged,
   }) async {
     try {
       final file = await FilePicker.pickFile(
         type: FileType.custom,
-        allowedExtensions: const ['pdf'],
+        allowedExtensions: includeEpub ? const ['pdf', 'epub'] : const ['pdf'],
         onFileLoading: (status) {
           onLoadingChanged?.call(status == FilePickerStatus.picking);
         },

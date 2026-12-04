@@ -10,6 +10,7 @@ class PdfBookEntry {
     this.pageCount = 0,
     this.lastPage = 1,
     this.isFavorite = false,
+    this.tag = '',
   });
 
   final String path;
@@ -19,6 +20,9 @@ class PdfBookEntry {
   final int pageCount;
   final int lastPage;
   final bool isFavorite;
+  final String tag;
+
+  bool get isEpub => path.toLowerCase().endsWith('.epub');
 
   double get readingProgress {
     if (pageCount <= 0) return 0;
@@ -33,6 +37,7 @@ class PdfBookEntry {
     int? pageCount,
     int? lastPage,
     bool? isFavorite,
+    String? tag,
   }) {
     return PdfBookEntry(
       path: path ?? this.path,
@@ -42,6 +47,7 @@ class PdfBookEntry {
       pageCount: pageCount ?? this.pageCount,
       lastPage: lastPage ?? this.lastPage,
       isFavorite: isFavorite ?? this.isFavorite,
+      tag: tag ?? this.tag,
     );
   }
 
@@ -53,6 +59,7 @@ class PdfBookEntry {
     'pageCount': pageCount,
     'lastPage': lastPage,
     'isFavorite': isFavorite,
+    'tag': tag,
   };
 
   factory PdfBookEntry.fromJson(Map<String, Object?> json) {
@@ -66,6 +73,7 @@ class PdfBookEntry {
       pageCount: (json['pageCount'] as num?)?.toInt() ?? 0,
       lastPage: (json['lastPage'] as num?)?.toInt() ?? 1,
       isFavorite: (json['isFavorite'] as bool?) ?? false,
+      tag: (json['tag'] as String?) ?? '',
     );
   }
 }

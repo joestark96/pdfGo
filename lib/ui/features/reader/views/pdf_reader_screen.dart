@@ -1,17 +1,21 @@
 import 'dart:io';
 import 'dart:math';
-import 'dart:typed_data';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+import 'package:intl/intl.dart';
 import 'package:path/path.dart' as p;
 import 'package:pdfx/pdfx.dart';
 import 'package:printing/printing.dart';
+import 'package:read_pdf_text/read_pdf_text.dart';
 import 'package:share_plus/share_plus.dart';
+import 'package:wakelock_plus/wakelock_plus.dart';
 
 import '../../../../data/repositories/document_data_repository.dart';
 import '../../../../data/repositories/library_repository.dart';
 import '../../../../data/repositories/settings_repository.dart';
 import '../../../../data/services/pdf_manipulation_service.dart';
+import '../../../../data/services/tts_service.dart';
 import '../../../../domain/models/pdf_annotation.dart';
 import '../../../../domain/models/reader_preferences.dart';
 import '../../../../domain/models/saved_signature.dart';
@@ -61,6 +65,11 @@ class _PdfReaderScreenState extends State<PdfReaderScreen> {
   final Set<int> _activePointers = {};
   double _currentZoom = 1.0;
 
+  final TtsService _ttsService = TtsService();
+  List<String>? _cachedPagesText;
+  bool _showTtsBar = false;
+  bool _isExtractingTts = false;
+
   bool _showChrome = true;
   bool _showAnnotationBar = false;
 
@@ -85,14 +94,40 @@ class _PdfReaderScreenState extends State<PdfReaderScreen> {
     _pageController = PageController(
       initialPage: max(0, widget.initialPage - 1),
     );
-    _viewModel = ReaderViewModel(
-      filePath: widget.filePath,
-      libraryRepository: widget.libraryRepository,
-      documentDataRepository: widget.documentDataRepository,
-      settingsRepository: widget.settingsRepository,
-      pdfService: widget.pdfService,
-    )..initialize(initialPage: widget.initialPage);
+    _viewModel =
+        ReaderViewModel(
+            filePath: widget.filePath,
+            libraryRepository: widget.libraryRepository,
+            documentDataRepository: widget.documentDataRepository,
+            settingsRepository: widget.settingsRepository,
+            pdfService: widget.pdfService,
+          )
+          ..initialize(initialPage: widget.initialPage).then((_) {
+            _applyReadingEnvironment();
+            _ttsService.setRate(_viewModel.preferences.ttsRate);
+          });
     _openDocument();
+  }
+
+  Future<void> _applyReadingEnvironment() async {
+    final prefs = _viewModel.preferences;
+    try {
+      await WakelockPlus.toggle(enable: prefs.keepScreenOn);
+    } catch (_) {}
+    switch (prefs.orientationLock) {
+      case ReaderOrientationLock.auto:
+        await SystemChrome.setPreferredOrientations(const []);
+      case ReaderOrientationLock.portrait:
+        await SystemChrome.setPreferredOrientations(const [
+          DeviceOrientation.portraitUp,
+          DeviceOrientation.portraitDown,
+        ]);
+      case ReaderOrientationLock.landscape:
+        await SystemChrome.setPreferredOrientations(const [
+          DeviceOrientation.landscapeLeft,
+          DeviceOrientation.landscapeRight,
+        ]);
+    }
   }
 
   void _onZoomChanged() {
@@ -142,6 +177,9 @@ class _PdfReaderScreenState extends State<PdfReaderScreen> {
 
   @override
   void dispose() {
+    WakelockPlus.disable();
+    SystemChrome.setPreferredOrientations(const []);
+    _ttsService.dispose();
     _zoomController.removeListener(_onZoomChanged);
     _document?.close();
     _verticalController.dispose();
@@ -149,6 +187,99 @@ class _PdfReaderScreenState extends State<PdfReaderScreen> {
     _zoomController.dispose();
     _viewModel.dispose();
     super.dispose();
+  }
+
+  Future<void> _toggleTtsBar() async {
+    setState(() => _showTtsBar = !_showTtsBar);
+    if (!_showTtsBar) {
+      await _ttsService.stop();
+    } else if (!_ttsService.isSpeaking) {
+      await _speakCurrentPage();
+    }
+  }
+
+  Future<void> _speakCurrentPage() async {
+    if (_isExtractingTts) return;
+    setState(() => _isExtractingTts = true);
+    try {
+      _cachedPagesText ??= await ReadPdfText.getPDFtextPaginated(
+        widget.filePath,
+      );
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('No se pudo extraer texto de este PDF: $e')),
+        );
+      }
+      if (mounted) setState(() => _isExtractingTts = false);
+      return;
+    }
+    if (mounted) setState(() => _isExtractingTts = false);
+
+    final pages = _cachedPagesText ?? const [];
+    final idx = _viewModel.currentPage - 1;
+    if (idx < 0 || idx >= pages.length) return;
+    final text = pages[idx].trim();
+
+    if (text.isEmpty) {
+      if (_viewModel.currentPage < _viewModel.totalPages) {
+        await _goToPage(_viewModel.currentPage + 1);
+        await _speakCurrentPage();
+      } else if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text(
+              'Esta página es una imagen escaneada sin capa de texto.',
+            ),
+          ),
+        );
+      }
+      return;
+    }
+
+    await _ttsService.speakText(
+      text,
+      onFinished: () async {
+        if (!mounted || !_showTtsBar) return;
+        if (_viewModel.currentPage < _viewModel.totalPages) {
+          await _goToPage(_viewModel.currentPage + 1);
+          if (mounted && _showTtsBar) {
+            await _speakCurrentPage();
+          }
+        }
+      },
+    );
+  }
+
+  Future<void> _stampTodayDate() async {
+    final now = DateTime.now();
+    final dateStr = DateFormat('dd/MM/yyyy').format(now);
+    await _viewModel.addAnnotation(
+      PdfAnnotation(
+        id: 'date_${now.microsecondsSinceEpoch}',
+        pageNumber: _viewModel.currentPage,
+        type: AnnotationType.textBox,
+        colorValue: const Color(0xFF0F172A).toARGB32(),
+        fontSize: _viewModel.fontSize,
+        bounds: const NormalizedRect(
+          left: 0.36,
+          top: 0.48,
+          right: 0.64,
+          bottom: 0.53,
+        ),
+        text: dateStr,
+        createdAt: now,
+      ),
+    );
+    if (mounted) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            'Fecha "$dateStr" colocada. Arrástrala donde la necesites.',
+          ),
+        ),
+      );
+    }
   }
 
   Future<String?> _promptPassword() async {
@@ -641,6 +772,48 @@ class _PdfReaderScreenState extends State<PdfReaderScreen> {
                     onSelectionChanged: (sel) =>
                         _viewModel.setColorMode(sel.first),
                   ),
+                  const SizedBox(height: 18),
+                  const Text(
+                    'Orientación de pantalla',
+                    style: TextStyle(fontSize: 13, fontWeight: FontWeight.w600),
+                  ),
+                  const SizedBox(height: 8),
+                  SegmentedButton<ReaderOrientationLock>(
+                    segments: const [
+                      ButtonSegment(
+                        value: ReaderOrientationLock.auto,
+                        icon: Icon(Icons.screen_rotation_rounded),
+                        label: Text('Auto'),
+                      ),
+                      ButtonSegment(
+                        value: ReaderOrientationLock.portrait,
+                        icon: Icon(Icons.stay_current_portrait_rounded),
+                        label: Text('Vertical'),
+                      ),
+                      ButtonSegment(
+                        value: ReaderOrientationLock.landscape,
+                        icon: Icon(Icons.stay_current_landscape_rounded),
+                        label: Text('Apaisado'),
+                      ),
+                    ],
+                    selected: {prefs.orientationLock},
+                    onSelectionChanged: (sel) async {
+                      await _viewModel.setOrientationLock(sel.first);
+                      await _applyReadingEnvironment();
+                    },
+                  ),
+                  const SizedBox(height: 10),
+                  SwitchListTile(
+                    contentPadding: EdgeInsets.zero,
+                    secondary: const Icon(Icons.light_mode_outlined),
+                    title: const Text('Mantener pantalla encendida'),
+                    subtitle: const Text('Evita que se apague mientras lees'),
+                    value: prefs.keepScreenOn,
+                    onChanged: (val) async {
+                      await _viewModel.setKeepScreenOn(val);
+                      await _applyReadingEnvironment();
+                    },
+                  ),
                 ],
               ),
             ),
@@ -797,6 +970,7 @@ class _PdfReaderScreenState extends State<PdfReaderScreen> {
               activeTool: _viewModel.activeTool,
               activeColor: _viewModel.activeColor,
               strokeWidth: _viewModel.strokeWidth,
+              opacity: _viewModel.opacity,
               selectedAnnotationId: _viewModel.selectedAnnotationId,
               onAddAnnotation: _viewModel.addAnnotation,
               onUpdateAnnotation: _viewModel.updateAnnotation,
@@ -1041,6 +1215,95 @@ class _PdfReaderScreenState extends State<PdfReaderScreen> {
                   right: 0,
                   child: LinearProgressIndicator(minHeight: 3),
                 ),
+              if (_showTtsBar)
+                Positioned(
+                  bottom: 12,
+                  left: 12,
+                  right: 12,
+                  child: ListenableBuilder(
+                    listenable: _ttsService,
+                    builder: (context, _) {
+                      return Card(
+                        elevation: 6,
+                        child: Padding(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 14,
+                            vertical: 8,
+                          ),
+                          child: Row(
+                            children: [
+                              const Icon(
+                                Icons.record_voice_over_rounded,
+                                color: AppTheme.brandRed,
+                              ),
+                              const SizedBox(width: 10),
+                              Expanded(
+                                child: Column(
+                                  mainAxisSize: MainAxisSize.min,
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: [
+                                    Text(
+                                      _isExtractingTts
+                                          ? 'Preparando voz...'
+                                          : 'Lectura en voz alta • Pág. ${_viewModel.currentPage}',
+                                      style: const TextStyle(
+                                        fontSize: 13,
+                                        fontWeight: FontWeight.w700,
+                                      ),
+                                    ),
+                                    Row(
+                                      children: [
+                                        const Text(
+                                          'Velocidad:',
+                                          style: TextStyle(fontSize: 11),
+                                        ),
+                                        Expanded(
+                                          child: Slider(
+                                            value: _ttsService.rate,
+                                            min: 0.25,
+                                            max: 0.85,
+                                            onChanged: (v) {
+                                              _ttsService.setRate(v);
+                                              _viewModel.setTtsRate(v);
+                                            },
+                                          ),
+                                        ),
+                                      ],
+                                    ),
+                                  ],
+                                ),
+                              ),
+                              IconButton.filled(
+                                tooltip: _ttsService.isSpeaking
+                                    ? 'Detener'
+                                    : 'Reproducir página',
+                                onPressed: _isExtractingTts
+                                    ? null
+                                    : () {
+                                        if (_ttsService.isSpeaking) {
+                                          _ttsService.stop();
+                                        } else {
+                                          _speakCurrentPage();
+                                        }
+                                      },
+                                icon: Icon(
+                                  _ttsService.isSpeaking
+                                      ? Icons.stop_rounded
+                                      : Icons.play_arrow_rounded,
+                                ),
+                              ),
+                              IconButton(
+                                tooltip: 'Cerrar lectura en voz alta',
+                                onPressed: _toggleTtsBar,
+                                icon: const Icon(Icons.close_rounded),
+                              ),
+                            ],
+                          ),
+                        ),
+                      );
+                    },
+                  ),
+                ),
               if (_currentZoom > 1.05)
                 Positioned(
                   top: 12,
@@ -1090,6 +1353,14 @@ class _PdfReaderScreenState extends State<PdfReaderScreen> {
         style: const TextStyle(fontSize: 16),
       ),
       actions: [
+        IconButton(
+          tooltip: 'Leer en voz alta (Text Aloud)',
+          onPressed: _toggleTtsBar,
+          icon: Icon(
+            _showTtsBar ? Icons.volume_up_rounded : Icons.volume_up_outlined,
+            color: _showTtsBar ? AppTheme.brandRed : null,
+          ),
+        ),
         IconButton(
           tooltip: _viewModel.isCurrentPageBookmarked
               ? 'Quitar marcador'
@@ -1208,74 +1479,103 @@ class _PdfReaderScreenState extends State<PdfReaderScreen> {
           children: [
             if (_showAnnotationBar) ...[
               if (activeTool == ReaderTool.freehandInk ||
+                  activeTool == ReaderTool.shapeRect ||
+                  activeTool == ReaderTool.shapeCircle ||
+                  activeTool == ReaderTool.shapeArrow ||
                   activeTool == ReaderTool.formText)
                 Padding(
                   padding: const EdgeInsets.fromLTRB(12, 8, 12, 2),
-                  child: Row(
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
                     children: [
-                      Expanded(
-                        child: SingleChildScrollView(
-                          scrollDirection: Axis.horizontal,
-                          child: Row(
-                            children: [
-                              for (final c in _palette)
-                                Padding(
-                                  padding: const EdgeInsets.only(right: 8),
-                                  child: GestureDetector(
-                                    onTap: () => _viewModel.setActiveColor(c),
-                                    child: Container(
-                                      width: 26,
-                                      height: 26,
-                                      decoration: BoxDecoration(
-                                        color: c,
-                                        shape: BoxShape.circle,
-                                        border: Border.all(
-                                          color: _viewModel.activeColor == c
-                                              ? Theme.of(
-                                                  context,
-                                                ).colorScheme.primary
-                                              : Colors.grey.shade400,
-                                          width: _viewModel.activeColor == c
-                                              ? 2.8
-                                              : 1.2,
+                      Row(
+                        children: [
+                          Expanded(
+                            child: SingleChildScrollView(
+                              scrollDirection: Axis.horizontal,
+                              child: Row(
+                                children: [
+                                  for (final c in _palette)
+                                    Padding(
+                                      padding: const EdgeInsets.only(right: 8),
+                                      child: GestureDetector(
+                                        onTap: () =>
+                                            _viewModel.setActiveColor(c),
+                                        child: Container(
+                                          width: 26,
+                                          height: 26,
+                                          decoration: BoxDecoration(
+                                            color: c,
+                                            shape: BoxShape.circle,
+                                            border: Border.all(
+                                              color: _viewModel.activeColor == c
+                                                  ? Theme.of(
+                                                      context,
+                                                    ).colorScheme.primary
+                                                  : Colors.grey.shade400,
+                                              width: _viewModel.activeColor == c
+                                                  ? 2.8
+                                                  : 1.2,
+                                            ),
+                                          ),
+                                          child: _viewModel.activeColor == c
+                                              ? Icon(
+                                                  Icons.check_rounded,
+                                                  size: 14,
+                                                  color:
+                                                      c.computeLuminance() > 0.6
+                                                      ? Colors.black87
+                                                      : Colors.white,
+                                                )
+                                              : null,
                                         ),
                                       ),
-                                      child: _viewModel.activeColor == c
-                                          ? Icon(
-                                              Icons.check_rounded,
-                                              size: 14,
-                                              color: c.computeLuminance() > 0.6
-                                                  ? Colors.black87
-                                                  : Colors.white,
-                                            )
-                                          : null,
                                     ),
-                                  ),
-                                ),
-                            ],
+                                ],
+                              ),
+                            ),
                           ),
-                        ),
+                          const SizedBox(width: 6),
+                          if (activeTool != ReaderTool.formText)
+                            SizedBox(
+                              width: 96,
+                              child: Slider(
+                                value: _viewModel.strokeWidth,
+                                min: 1.5,
+                                max: 18.0,
+                                onChanged: _viewModel.setStrokeWidth,
+                              ),
+                            )
+                          else
+                            SizedBox(
+                              width: 96,
+                              child: Slider(
+                                value: _viewModel.fontSize,
+                                min: 9.0,
+                                max: 24.0,
+                                onChanged: _viewModel.setFontSize,
+                              ),
+                            ),
+                        ],
                       ),
-                      const SizedBox(width: 6),
-                      if (activeTool == ReaderTool.freehandInk)
-                        SizedBox(
-                          width: 96,
-                          child: Slider(
-                            value: _viewModel.strokeWidth,
-                            min: 1.5,
-                            max: 12.0,
-                            onChanged: _viewModel.setStrokeWidth,
-                          ),
-                        )
-                      else
-                        SizedBox(
-                          width: 96,
-                          child: Slider(
-                            value: _viewModel.fontSize,
-                            min: 9.0,
-                            max: 24.0,
-                            onChanged: _viewModel.setFontSize,
-                          ),
+                      if (activeTool != ReaderTool.formText)
+                        Row(
+                          children: [
+                            const Icon(Icons.opacity_rounded, size: 16),
+                            const SizedBox(width: 6),
+                            Text(
+                              'Opacidad ${(_viewModel.opacity * 100).round()}%',
+                              style: const TextStyle(fontSize: 11),
+                            ),
+                            Expanded(
+                              child: Slider(
+                                value: _viewModel.opacity,
+                                min: 0.2,
+                                max: 1.0,
+                                onChanged: _viewModel.setOpacity,
+                              ),
+                            ),
+                          ],
                         ),
                     ],
                   ),
@@ -1300,6 +1600,27 @@ class _PdfReaderScreenState extends State<PdfReaderScreen> {
                           _viewModel.setActiveTool(ReaderTool.freehandInk),
                     ),
                     _toolChip(
+                      icon: Icons.crop_square_rounded,
+                      label: 'Rectángulo',
+                      selected: activeTool == ReaderTool.shapeRect,
+                      onTap: () =>
+                          _viewModel.setActiveTool(ReaderTool.shapeRect),
+                    ),
+                    _toolChip(
+                      icon: Icons.circle_outlined,
+                      label: 'Círculo',
+                      selected: activeTool == ReaderTool.shapeCircle,
+                      onTap: () =>
+                          _viewModel.setActiveTool(ReaderTool.shapeCircle),
+                    ),
+                    _toolChip(
+                      icon: Icons.north_east_rounded,
+                      label: 'Flecha',
+                      selected: activeTool == ReaderTool.shapeArrow,
+                      onTap: () =>
+                          _viewModel.setActiveTool(ReaderTool.shapeArrow),
+                    ),
+                    _toolChip(
                       icon: Icons.sticky_note_2_outlined,
                       label: 'Nota',
                       selected: activeTool == ReaderTool.stickyNote,
@@ -1308,7 +1629,7 @@ class _PdfReaderScreenState extends State<PdfReaderScreen> {
                     ),
                     _toolChip(
                       icon: Icons.text_fields_rounded,
-                      label: 'Rellenar texto',
+                      label: 'Texto',
                       selected: activeTool == ReaderTool.formText,
                       onTap: () =>
                           _viewModel.setActiveTool(ReaderTool.formText),
@@ -1319,6 +1640,15 @@ class _PdfReaderScreenState extends State<PdfReaderScreen> {
                       selected: activeTool == ReaderTool.placeSignature,
                       onTap: _selectSignatureTool,
                     ),
+                    ActionChip(
+                      avatar: const Icon(Icons.today_rounded, size: 17),
+                      label: const Text(
+                        'Fecha',
+                        style: TextStyle(fontSize: 12),
+                      ),
+                      onPressed: _stampTodayDate,
+                    ),
+                    const SizedBox(width: 6),
                     _toolChip(
                       icon: Icons.cleaning_services_outlined,
                       label: 'Borrar',

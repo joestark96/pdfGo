@@ -20,12 +20,22 @@ class HomeViewModel extends ChangeNotifier {
   final DocumentDataRepository _documentDataRepository;
   final SettingsRepository _settingsRepository;
 
+  static const List<String> availableTags = [
+    'Todos',
+    'Trabajo',
+    'Escuela',
+    'Libros',
+    'Personal',
+  ];
+
   List<PdfBookEntry> _books = const [];
   List<File> _generatedFiles = const [];
   List<SavedSignature> _signatures = const [];
   ReaderPreferences _preferences = const ReaderPreferences();
   String _searchQuery = '';
+  String _selectedTag = 'Todos';
   bool _isLoading = true;
+  bool _initialized = false;
 
   List<PdfBookEntry> get books => _filteredBooks(_books);
   List<PdfBookEntry> get favoriteBooks =>
@@ -34,23 +44,29 @@ class HomeViewModel extends ChangeNotifier {
   List<SavedSignature> get signatures => _signatures;
   ReaderPreferences get preferences => _preferences;
   String get searchQuery => _searchQuery;
+  String get selectedTag => _selectedTag;
   bool get isLoading => _isLoading;
 
   List<PdfBookEntry> _filteredBooks(List<PdfBookEntry> source) {
     final q = _searchQuery.trim().toLowerCase();
-    if (q.isEmpty) return source;
-    return source
-        .where(
-          (b) =>
-              b.title.toLowerCase().contains(q) ||
-              b.path.toLowerCase().contains(q),
-        )
-        .toList();
+    return source.where((b) {
+      if (_selectedTag != 'Todos' && b.tag != _selectedTag) {
+        return false;
+      }
+      if (q.isEmpty) return true;
+      return b.title.toLowerCase().contains(q) ||
+          b.path.toLowerCase().contains(q) ||
+          b.tag.toLowerCase().contains(q);
+    }).toList();
   }
 
   Future<void> initialize() async {
-    _isLoading = true;
-    notifyListeners();
+    if (_initialized) return;
+    _initialized = true;
+    if (!_isLoading) {
+      _isLoading = true;
+      notifyListeners();
+    }
     try {
       _preferences = await _settingsRepository.loadPreferences();
       _books = await _libraryRepository.loadBooks();
@@ -75,6 +91,12 @@ class HomeViewModel extends ChangeNotifier {
     notifyListeners();
   }
 
+  void setSelectedTag(String tag) {
+    if (_selectedTag == tag) return;
+    _selectedTag = tag;
+    notifyListeners();
+  }
+
   Future<void> cycleThemeMode() async {
     final next = switch (_preferences.themeMode) {
       ThemeMode.system => ThemeMode.dark,
@@ -90,6 +112,7 @@ class HomeViewModel extends ChangeNotifier {
     void Function(bool isLoading)? onLoadingChanged,
   }) {
     return _libraryRepository.pickSinglePdfFile(
+      includeEpub: true,
       onLoadingChanged: onLoadingChanged,
     );
   }
@@ -117,6 +140,11 @@ class HomeViewModel extends ChangeNotifier {
 
   Future<void> renameBook(String path, String newTitle) async {
     _books = await _libraryRepository.renameEntry(path, newTitle);
+    notifyListeners();
+  }
+
+  Future<void> setBookTag(String path, String tag) async {
+    _books = await _libraryRepository.setTag(path, tag);
     notifyListeners();
   }
 

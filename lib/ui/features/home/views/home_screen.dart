@@ -13,10 +13,14 @@ import '../../../../data/services/pdf_manipulation_service.dart';
 import '../../../../domain/models/pdf_book_entry.dart';
 import '../../../core/app_theme.dart';
 import '../../../core/formatters.dart';
+import '../../reader/views/epub_reader_screen.dart';
 import '../../reader/views/pdf_reader_screen.dart';
+import '../../tools/views/compress_pdf_screen.dart';
 import '../../tools/views/merge_pdf_screen.dart';
 import '../../tools/views/organize_pages_screen.dart';
+import '../../tools/views/scanner_images_screen.dart';
 import '../../tools/views/split_extract_screen.dart';
+import '../../tools/views/watermark_pdf_screen.dart';
 import '../view_models/home_view_model.dart';
 import 'widgets/document_tile.dart';
 import 'widgets/signature_pad_dialog.dart';
@@ -44,6 +48,7 @@ class HomeScreen extends StatefulWidget {
 }
 
 class _HomeScreenState extends State<HomeScreen> {
+  static const String _appVersion = '1.0.4';
   int _selectedTab = 0;
   bool _isSearching = false;
   bool _isImportingPdf = false;
@@ -106,16 +111,24 @@ class _HomeScreenState extends State<HomeScreen> {
   Future<void> _openPdf(String filePath) async {
     final entry = await widget.viewModel.registerOpenedFile(filePath);
     if (!mounted) return;
+    final isEpub = filePath.toLowerCase().endsWith('.epub');
     await Navigator.of(context).push<void>(
       MaterialPageRoute(
-        builder: (_) => PdfReaderScreen(
-          filePath: filePath,
-          initialPage: entry?.lastPage ?? 1,
-          libraryRepository: widget.libraryRepository,
-          documentDataRepository: widget.documentDataRepository,
-          settingsRepository: widget.settingsRepository,
-          pdfService: widget.pdfService,
-        ),
+        builder: (_) => isEpub
+            ? EpubReaderScreen(
+                filePath: filePath,
+                initialChapter: entry?.lastPage ?? 1,
+                libraryRepository: widget.libraryRepository,
+                settingsRepository: widget.settingsRepository,
+              )
+            : PdfReaderScreen(
+                filePath: filePath,
+                initialPage: entry?.lastPage ?? 1,
+                libraryRepository: widget.libraryRepository,
+                documentDataRepository: widget.documentDataRepository,
+                settingsRepository: widget.settingsRepository,
+                pdfService: widget.pdfService,
+              ),
       ),
     );
     if (mounted) {
@@ -153,6 +166,8 @@ class _HomeScreenState extends State<HomeScreen> {
         await SharePlus.instance.share(ShareParams(files: [XFile(entry.path)]));
       case DocumentTileAction.rename:
         await _showRenameDialog(entry);
+      case DocumentTileAction.setTag:
+        await _showTagDialog(entry);
       case DocumentTileAction.extractPages:
         final outPath = await Navigator.of(context).push<String>(
           MaterialPageRoute(
@@ -171,6 +186,34 @@ class _HomeScreenState extends State<HomeScreen> {
         final outPath = await Navigator.of(context).push<String>(
           MaterialPageRoute(
             builder: (_) => OrganizePagesScreen(
+              sourcePath: entry.path,
+              libraryRepository: widget.libraryRepository,
+              pdfService: widget.pdfService,
+            ),
+          ),
+        );
+        if (outPath != null && mounted) {
+          await widget.viewModel.refresh();
+          await _openPdf(outPath);
+        }
+      case DocumentTileAction.compress:
+        final outPath = await Navigator.of(context).push<String>(
+          MaterialPageRoute(
+            builder: (_) => CompressPdfScreen(
+              sourcePath: entry.path,
+              libraryRepository: widget.libraryRepository,
+              pdfService: widget.pdfService,
+            ),
+          ),
+        );
+        if (outPath != null && mounted) {
+          await widget.viewModel.refresh();
+          await _openPdf(outPath);
+        }
+      case DocumentTileAction.watermark:
+        final outPath = await Navigator.of(context).push<String>(
+          MaterialPageRoute(
+            builder: (_) => WatermarkPdfScreen(
               sourcePath: entry.path,
               libraryRepository: widget.libraryRepository,
               pdfService: widget.pdfService,
@@ -223,6 +266,44 @@ class _HomeScreenState extends State<HomeScreen> {
     }
   }
 
+  Future<void> _showTagDialog(PdfBookEntry entry) async {
+    final options = HomeViewModel.availableTags
+        .where((t) => t != 'Todos')
+        .toList();
+    final selected = await showDialog<String>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: const Text('Etiqueta / Carpeta'),
+        content: Wrap(
+          spacing: 8,
+          runSpacing: 8,
+          children: [
+            ChoiceChip(
+              label: const Text('Sin etiqueta'),
+              selected: entry.tag.isEmpty,
+              onSelected: (_) => Navigator.of(context).pop(''),
+            ),
+            for (final tag in options)
+              ChoiceChip(
+                label: Text(tag),
+                selected: entry.tag == tag,
+                onSelected: (_) => Navigator.of(context).pop(tag),
+              ),
+          ],
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(context).pop(),
+            child: const Text('Cerrar'),
+          ),
+        ],
+      ),
+    );
+    if (selected != null) {
+      await widget.viewModel.setBookTag(entry.path, selected);
+    }
+  }
+
   Future<bool?> _confirmDelete(PdfBookEntry entry) {
     return showDialog<bool>(
       context: context,
@@ -246,22 +327,48 @@ class _HomeScreenState extends State<HomeScreen> {
     );
   }
 
-  Future<void> _openToolRequiringSinglePdf({required bool isExtract}) async {
+  Future<void> _openToolRequiringSinglePdf({required _PdfToolKind kind}) async {
     final path = await widget.libraryRepository.pickSinglePdfFile();
     if (path == null || !mounted) return;
     final outPath = await Navigator.of(context).push<String>(
       MaterialPageRoute(
-        builder: (_) => isExtract
-            ? SplitExtractScreen(
-                sourcePath: path,
-                libraryRepository: widget.libraryRepository,
-                pdfService: widget.pdfService,
-              )
-            : OrganizePagesScreen(
-                sourcePath: path,
-                libraryRepository: widget.libraryRepository,
-                pdfService: widget.pdfService,
-              ),
+        builder: (_) => switch (kind) {
+          _PdfToolKind.extract => SplitExtractScreen(
+            sourcePath: path,
+            libraryRepository: widget.libraryRepository,
+            pdfService: widget.pdfService,
+          ),
+          _PdfToolKind.organize => OrganizePagesScreen(
+            sourcePath: path,
+            libraryRepository: widget.libraryRepository,
+            pdfService: widget.pdfService,
+          ),
+          _PdfToolKind.compress => CompressPdfScreen(
+            sourcePath: path,
+            libraryRepository: widget.libraryRepository,
+            pdfService: widget.pdfService,
+          ),
+          _PdfToolKind.watermark => WatermarkPdfScreen(
+            sourcePath: path,
+            libraryRepository: widget.libraryRepository,
+            pdfService: widget.pdfService,
+          ),
+        },
+      ),
+    );
+    if (outPath != null && mounted) {
+      await widget.viewModel.refresh();
+      await _openPdf(outPath);
+    }
+  }
+
+  Future<void> _openScannerTool() async {
+    final outPath = await Navigator.of(context).push<String>(
+      MaterialPageRoute(
+        builder: (_) => ScannerImagesScreen(
+          libraryRepository: widget.libraryRepository,
+          pdfService: widget.pdfService,
+        ),
       ),
     );
     if (outPath != null && mounted) {
@@ -513,7 +620,7 @@ class _HomeScreenState extends State<HomeScreen> {
                             ),
                             const SizedBox(height: 14),
                             const Text(
-                              'Cargando archivo PDF...',
+                              'Cargando documento...',
                               textAlign: TextAlign.center,
                               style: TextStyle(
                                 fontSize: 15,
@@ -549,7 +656,7 @@ class _HomeScreenState extends State<HomeScreen> {
           floatingActionButton: FloatingActionButton.extended(
             onPressed: _pickAndOpenPdf,
             icon: const Icon(Icons.folder_open_rounded),
-            label: const Text('Abrir PDF'),
+            label: const Text('Abrir libro'),
           ),
           bottomNavigationBar: NavigationBar(
             selectedIndex: _selectedTab,
@@ -588,56 +695,90 @@ class _HomeScreenState extends State<HomeScreen> {
     required String emptyTitle,
     required String emptySubtitle,
   }) {
-    if (books.isEmpty) {
-      return Center(
-        child: Padding(
-          padding: const EdgeInsets.all(32),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              Icon(
-                emptyIcon,
-                size: 56,
-                color: Theme.of(context).colorScheme.outline,
-              ),
-              const SizedBox(height: 12),
-              Text(
-                emptyTitle,
-                style: const TextStyle(
-                  fontSize: 17,
-                  fontWeight: FontWeight.w700,
-                ),
-              ),
-              const SizedBox(height: 6),
-              Text(
-                emptySubtitle,
-                textAlign: TextAlign.center,
-                style: TextStyle(
-                  color: Theme.of(context).colorScheme.onSurfaceVariant,
-                ),
-              ),
-            ],
-          ),
-        ),
-      );
-    }
-
-    return RefreshIndicator(
-      onRefresh: widget.viewModel.refresh,
+    final selectedTag = widget.viewModel.selectedTag;
+    final tagBar = SizedBox(
+      height: 46,
       child: ListView.separated(
-        padding: const EdgeInsets.fromLTRB(16, 14, 16, 96),
-        itemCount: books.length,
-        separatorBuilder: (_, _) => const SizedBox(height: 10),
+        scrollDirection: Axis.horizontal,
+        padding: const EdgeInsets.fromLTRB(16, 8, 16, 4),
+        itemCount: HomeViewModel.availableTags.length,
+        separatorBuilder: (_, _) => const SizedBox(width: 8),
         itemBuilder: (context, index) {
-          final entry = books[index];
-          return DocumentTile(
-            entry: entry,
-            onTap: () => _openPdf(entry.path),
-            onToggleFavorite: () => widget.viewModel.toggleFavorite(entry.path),
-            onAction: (action) => _handleTileAction(entry, action),
+          final tag = HomeViewModel.availableTags[index];
+          return ChoiceChip(
+            label: Text(tag),
+            selected: selectedTag == tag,
+            onSelected: (_) => widget.viewModel.setSelectedTag(tag),
           );
         },
       ),
+    );
+
+    if (books.isEmpty) {
+      return Column(
+        children: [
+          tagBar,
+          Expanded(
+            child: Center(
+              child: Padding(
+                padding: const EdgeInsets.all(32),
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Icon(
+                      emptyIcon,
+                      size: 56,
+                      color: Theme.of(context).colorScheme.outline,
+                    ),
+                    const SizedBox(height: 12),
+                    Text(
+                      emptyTitle,
+                      style: const TextStyle(
+                        fontSize: 17,
+                        fontWeight: FontWeight.w700,
+                      ),
+                    ),
+                    const SizedBox(height: 6),
+                    Text(
+                      emptySubtitle,
+                      textAlign: TextAlign.center,
+                      style: TextStyle(
+                        color: Theme.of(context).colorScheme.onSurfaceVariant,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ),
+        ],
+      );
+    }
+
+    return Column(
+      children: [
+        tagBar,
+        Expanded(
+          child: RefreshIndicator(
+            onRefresh: widget.viewModel.refresh,
+            child: ListView.separated(
+              padding: const EdgeInsets.fromLTRB(16, 10, 16, 96),
+              itemCount: books.length,
+              separatorBuilder: (_, _) => const SizedBox(height: 10),
+              itemBuilder: (context, index) {
+                final entry = books[index];
+                return DocumentTile(
+                  entry: entry,
+                  onTap: () => _openPdf(entry.path),
+                  onToggleFavorite: () =>
+                      widget.viewModel.toggleFavorite(entry.path),
+                  onAction: (action) => _handleTileAction(entry, action),
+                );
+              },
+            ),
+          ),
+        ),
+      ],
     );
   }
 
@@ -723,6 +864,14 @@ class _HomeScreenState extends State<HomeScreen> {
   Widget _buildToolsTab() {
     final tools = [
       (
+        icon: Icons.document_scanner_rounded,
+        color: const Color(0xFF0F766E),
+        title: 'Escáner / Fotos a PDF',
+        subtitle:
+            'Captura páginas con la cámara o galería, recorta en B/N y guarda en PDF.',
+        onTap: _openScannerTool,
+      ),
+      (
         icon: Icons.merge_rounded,
         color: const Color(0xFFD32F2F),
         title: 'Unir PDFs',
@@ -735,14 +884,30 @@ class _HomeScreenState extends State<HomeScreen> {
         title: 'Dividir / Extraer',
         subtitle:
             'Extrae páginas sueltas o rangos específicos en un PDF nuevo.',
-        onTap: () => _openToolRequiringSinglePdf(isExtract: true),
+        onTap: () => _openToolRequiringSinglePdf(kind: _PdfToolKind.extract),
       ),
       (
         icon: Icons.grid_view_rounded,
         color: const Color(0xFF7C3AED),
         title: 'Organizar y Rotar',
         subtitle: 'Reordena páginas, gíralas 90° o elimina páginas sobrantes.',
-        onTap: () => _openToolRequiringSinglePdf(isExtract: false),
+        onTap: () => _openToolRequiringSinglePdf(kind: _PdfToolKind.organize),
+      ),
+      (
+        icon: Icons.compress_rounded,
+        color: const Color(0xFFEA580C),
+        title: 'Comprimir PDF',
+        subtitle:
+            'Reduce el peso del archivo para enviarlo más rápido sin salir del teléfono.',
+        onTap: () => _openToolRequiringSinglePdf(kind: _PdfToolKind.compress),
+      ),
+      (
+        icon: Icons.branding_watermark_outlined,
+        color: const Color(0xFF2563EB),
+        title: 'Marca de agua',
+        subtitle:
+            'Estampa texto diagonal (ej. CONFIDENCIAL o tu nombre) en todo el PDF.',
+        onTap: () => _openToolRequiringSinglePdf(kind: _PdfToolKind.watermark),
       ),
       (
         icon: Icons.draw_rounded,
@@ -800,7 +965,20 @@ class _HomeScreenState extends State<HomeScreen> {
           ),
           const SizedBox(height: 10),
         ],
+        const SizedBox(height: 8),
+        Center(
+          child: Text(
+            'pdfGo! v$_appVersion • 100% offline',
+            style: TextStyle(
+              fontSize: 12,
+              fontWeight: FontWeight.w600,
+              color: Theme.of(context).colorScheme.onSurfaceVariant,
+            ),
+          ),
+        ),
       ],
     );
   }
 }
+
+enum _PdfToolKind { extract, organize, compress, watermark }

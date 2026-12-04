@@ -136,6 +136,7 @@ class MainActivity : FlutterActivity() {
     private fun sanitizeFileName(raw: String): String {
         val cleaned = raw.replace(Regex("[\\\\/:*?\"<>|]"), "_").trim()
         val base = cleaned.ifEmpty { "documento_${System.currentTimeMillis()}.pdf" }
-        return if (base.lowercase().endsWith(".pdf")) base else "$base.pdf"
+        val lower = base.lowercase()
+        return if (lower.endsWith(".pdf") || lower.endsWith(".epub")) base else "$base.pdf"
     }
 }

@@ -16,6 +16,7 @@ class PageAnnotationOverlay extends StatefulWidget {
     required this.activeTool,
     required this.activeColor,
     required this.strokeWidth,
+    this.opacity = 1.0,
     required this.selectedAnnotationId,
     required this.onAddAnnotation,
     required this.onUpdateAnnotation,
@@ -33,6 +34,7 @@ class PageAnnotationOverlay extends StatefulWidget {
   final ReaderTool activeTool;
   final Color activeColor;
   final double strokeWidth;
+  final double opacity;
   final String? selectedAnnotationId;
   final ValueChanged<PdfAnnotation> onAddAnnotation;
   final ValueChanged<PdfAnnotation> onUpdateAnnotation;
@@ -49,6 +51,9 @@ class PageAnnotationOverlay extends StatefulWidget {
 
 class _PageAnnotationOverlayState extends State<PageAnnotationOverlay> {
   List<NormalizedPoint>? _currentInkPoints;
+  NormalizedPoint? _shapeStart;
+  NormalizedPoint? _shapeEnd;
+
   final Set<int> _downPointers = {};
   bool _multiTouchAborted = false;
   int? _activePointerId;
@@ -57,8 +62,14 @@ class _PageAnnotationOverlayState extends State<PageAnnotationOverlay> {
 
   Size get _size => widget.pageRect.size;
 
+  bool get _isShapeTool =>
+      widget.activeTool == ReaderTool.shapeRect ||
+      widget.activeTool == ReaderTool.shapeCircle ||
+      widget.activeTool == ReaderTool.shapeArrow;
+
   bool get _capturesCanvasGestures =>
       widget.activeTool == ReaderTool.freehandInk ||
+      _isShapeTool ||
       widget.activeTool == ReaderTool.stickyNote ||
       widget.activeTool == ReaderTool.formText ||
       widget.activeTool == ReaderTool.placeSignature ||
@@ -83,7 +94,7 @@ class _PageAnnotationOverlayState extends State<PageAnnotationOverlay> {
       for (final pt in ann.points) {
         final dx = pt.x - norm.x;
         final dy = pt.y - norm.y;
-        if (sqrt(dx * dx + dy * dy) < 0.035) {
+        if (sqrt(dx * dx + dy * dy) < 0.04) {
           widget.onDeleteAnnotation(ann.id);
           return;
         }
@@ -94,12 +105,14 @@ class _PageAnnotationOverlayState extends State<PageAnnotationOverlay> {
   void _handlePointerDown(PointerDownEvent event) {
     _downPointers.add(event.pointer);
 
-    // If a second finger touches down, immediately abort any active 1-finger
-    // stroke/tap so the user can pinch-zoom and 2-finger pan cleanly.
     if (_downPointers.length >= 2) {
-      if (_currentInkPoints != null || _activePointerId != null) {
+      if (_currentInkPoints != null ||
+          _shapeStart != null ||
+          _activePointerId != null) {
         setState(() {
           _currentInkPoints = null;
+          _shapeStart = null;
+          _shapeEnd = null;
           _activePointerId = null;
           _multiTouchAborted = true;
         });
@@ -114,11 +127,15 @@ class _PageAnnotationOverlayState extends State<PageAnnotationOverlay> {
     _downPosition = event.localPosition;
     _movedSignificantly = false;
 
+    final norm = NormalizedPoint.fromOffset(event.localPosition, _size);
     if (widget.activeTool == ReaderTool.freehandInk) {
       setState(() {
-        _currentInkPoints = [
-          NormalizedPoint.fromOffset(event.localPosition, _size),
-        ];
+        _currentInkPoints = [norm];
+      });
+    } else if (_isShapeTool) {
+      setState(() {
+        _shapeStart = norm;
+        _shapeEnd = norm;
       });
     } else if (widget.activeTool == ReaderTool.eraser) {
       _eraseNearPoint(event.localPosition);
@@ -137,11 +154,14 @@ class _PageAnnotationOverlayState extends State<PageAnnotationOverlay> {
       _movedSignificantly = true;
     }
 
+    final norm = NormalizedPoint.fromOffset(event.localPosition, _size);
     if (widget.activeTool == ReaderTool.freehandInk) {
       setState(() {
-        _currentInkPoints?.add(
-          NormalizedPoint.fromOffset(event.localPosition, _size),
-        );
+        _currentInkPoints?.add(norm);
+      });
+    } else if (_isShapeTool) {
+      setState(() {
+        _shapeEnd = norm;
       });
     } else if (widget.activeTool == ReaderTool.eraser) {
       _eraseNearPoint(event.localPosition);
@@ -154,11 +174,15 @@ class _PageAnnotationOverlayState extends State<PageAnnotationOverlay> {
     final wasActivePointer = event.pointer == _activePointerId;
     if (wasActivePointer) {
       final pts = _currentInkPoints;
+      final sStart = _shapeStart;
+      final sEnd = _shapeEnd;
       final aborted = _multiTouchAborted || isCancel;
       final wasTap = !_movedSignificantly;
 
       setState(() {
         _currentInkPoints = null;
+        _shapeStart = null;
+        _shapeEnd = null;
         _activePointerId = null;
       });
 
@@ -173,10 +197,13 @@ class _PageAnnotationOverlayState extends State<PageAnnotationOverlay> {
               type: AnnotationType.ink,
               colorValue: widget.activeColor.toARGB32(),
               strokeWidth: widget.strokeWidth,
+              opacity: widget.opacity,
               points: pts,
               createdAt: DateTime.now(),
             ),
           );
+        } else if (_isShapeTool && sStart != null && sEnd != null && !wasTap) {
+          _commitShape(sStart, sEnd);
         } else if (wasTap && event is PointerUpEvent) {
           final pt = NormalizedPoint.fromOffset(event.localPosition, _size);
           switch (widget.activeTool) {
@@ -189,6 +216,9 @@ class _PageAnnotationOverlayState extends State<PageAnnotationOverlay> {
             case ReaderTool.eraser:
               _eraseNearPoint(event.localPosition);
             case ReaderTool.freehandInk:
+            case ReaderTool.shapeRect:
+            case ReaderTool.shapeCircle:
+            case ReaderTool.shapeArrow:
             case ReaderTool.panAndSelect:
               break;
           }
@@ -203,6 +233,59 @@ class _PageAnnotationOverlayState extends State<PageAnnotationOverlay> {
     }
   }
 
+  void _commitShape(NormalizedPoint a, NormalizedPoint b) {
+    final now = DateTime.now();
+    final bounds = NormalizedRect(
+      left: min(a.x, b.x),
+      top: min(a.y, b.y),
+      right: max(a.x, b.x),
+      bottom: max(a.y, b.y),
+    );
+    switch (widget.activeTool) {
+      case ReaderTool.shapeRect:
+        widget.onAddAnnotation(
+          PdfAnnotation(
+            id: 'rect_${now.microsecondsSinceEpoch}',
+            pageNumber: widget.pageNumber,
+            type: AnnotationType.rect,
+            colorValue: widget.activeColor.toARGB32(),
+            strokeWidth: widget.strokeWidth,
+            opacity: widget.opacity,
+            bounds: bounds,
+            createdAt: now,
+          ),
+        );
+      case ReaderTool.shapeCircle:
+        widget.onAddAnnotation(
+          PdfAnnotation(
+            id: 'circle_${now.microsecondsSinceEpoch}',
+            pageNumber: widget.pageNumber,
+            type: AnnotationType.circle,
+            colorValue: widget.activeColor.toARGB32(),
+            strokeWidth: widget.strokeWidth,
+            opacity: widget.opacity,
+            bounds: bounds,
+            createdAt: now,
+          ),
+        );
+      case ReaderTool.shapeArrow:
+        widget.onAddAnnotation(
+          PdfAnnotation(
+            id: 'arrow_${now.microsecondsSinceEpoch}',
+            pageNumber: widget.pageNumber,
+            type: AnnotationType.arrow,
+            colorValue: widget.activeColor.toARGB32(),
+            strokeWidth: widget.strokeWidth,
+            opacity: widget.opacity,
+            points: [a, b],
+            createdAt: now,
+          ),
+        );
+      default:
+        break;
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     final nonInteractiveAnns = widget.annotations
@@ -211,7 +294,10 @@ class _PageAnnotationOverlayState extends State<PageAnnotationOverlay> {
               a.type == AnnotationType.highlight ||
               a.type == AnnotationType.underline ||
               a.type == AnnotationType.strikethrough ||
-              a.type == AnnotationType.ink,
+              a.type == AnnotationType.ink ||
+              a.type == AnnotationType.rect ||
+              a.type == AnnotationType.circle ||
+              a.type == AnnotationType.arrow,
         )
         .toList();
 
@@ -230,20 +316,20 @@ class _PageAnnotationOverlayState extends State<PageAnnotationOverlay> {
       child: Stack(
         clipBehavior: Clip.none,
         children: [
-          // Vector markup & freehand ink layer
           IgnorePointer(
             child: CustomPaint(
               size: _size,
               painter: _MarkupAndInkPainter(
                 annotations: nonInteractiveAnns,
                 liveInkPoints: _currentInkPoints,
-                liveColor: widget.activeColor,
+                liveShapeTool: _isShapeTool ? widget.activeTool : null,
+                liveShapeStart: _shapeStart,
+                liveShapeEnd: _shapeEnd,
+                liveColor: widget.activeColor.withValues(alpha: widget.opacity),
                 liveStrokeWidth: widget.strokeWidth,
               ),
             ),
           ),
-
-          // Multi-touch aware surface: 1 finger draws/annotates, 2+ fingers pass through to InteractiveViewer
           if (_capturesCanvasGestures)
             Positioned.fill(
               child: Listener(
@@ -257,8 +343,6 @@ class _PageAnnotationOverlayState extends State<PageAnnotationOverlay> {
                 child: const SizedBox.expand(),
               ),
             ),
-
-          // Draggable / interactive widgets (sticky notes, text fields, signatures)
           for (final ann in interactiveAnns) _buildInteractiveWidget(ann),
         ],
       ),
@@ -341,6 +425,9 @@ class _PageAnnotationOverlayState extends State<PageAnnotationOverlay> {
       case AnnotationType.underline:
       case AnnotationType.strikethrough:
       case AnnotationType.ink:
+      case AnnotationType.rect:
+      case AnnotationType.circle:
+      case AnnotationType.arrow:
         return const SizedBox.shrink();
     }
 
@@ -435,12 +522,18 @@ class _MarkupAndInkPainter extends CustomPainter {
   _MarkupAndInkPainter({
     required this.annotations,
     required this.liveInkPoints,
+    required this.liveShapeTool,
+    required this.liveShapeStart,
+    required this.liveShapeEnd,
     required this.liveColor,
     required this.liveStrokeWidth,
   });
 
   final List<PdfAnnotation> annotations;
   final List<NormalizedPoint>? liveInkPoints;
+  final ReaderTool? liveShapeTool;
+  final NormalizedPoint? liveShapeStart;
+  final NormalizedPoint? liveShapeEnd;
   final Color liveColor;
   final double liveStrokeWidth;
 
@@ -476,6 +569,52 @@ class _MarkupAndInkPainter extends CustomPainter {
           path.lineTo(p.dx, p.dy);
         }
         canvas.drawPath(path, paint);
+      }
+    }
+
+    if (liveShapeTool != null &&
+        liveShapeStart != null &&
+        liveShapeEnd != null) {
+      final p1 = liveShapeStart!.toOffset(size);
+      final p2 = liveShapeEnd!.toOffset(size);
+      final paint = Paint()
+        ..color = liveColor
+        ..strokeWidth = liveStrokeWidth
+        ..strokeCap = StrokeCap.round
+        ..style = PaintingStyle.stroke;
+      final rect = Rect.fromPoints(p1, p2);
+
+      switch (liveShapeTool!) {
+        case ReaderTool.shapeRect:
+          canvas.drawRRect(
+            RRect.fromRectAndRadius(rect, const Radius.circular(3)),
+            paint,
+          );
+        case ReaderTool.shapeCircle:
+          canvas.drawOval(rect, paint);
+        case ReaderTool.shapeArrow:
+          canvas.drawLine(p1, p2, paint);
+          final angle = atan2(p2.dy - p1.dy, p2.dx - p1.dx);
+          final headLen = max(12.0, liveStrokeWidth * 3.2);
+          const spread = 0.45;
+          canvas.drawLine(
+            p2,
+            Offset(
+              p2.dx - headLen * cos(angle - spread),
+              p2.dy - headLen * sin(angle - spread),
+            ),
+            paint,
+          );
+          canvas.drawLine(
+            p2,
+            Offset(
+              p2.dx - headLen * cos(angle + spread),
+              p2.dy - headLen * sin(angle + spread),
+            ),
+            paint,
+          );
+        default:
+          break;
       }
     }
   }

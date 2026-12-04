@@ -14,6 +14,9 @@ import '../../../../domain/models/saved_signature.dart';
 enum ReaderTool {
   panAndSelect,
   freehandInk,
+  shapeRect,
+  shapeCircle,
+  shapeArrow,
   stickyNote,
   formText,
   placeSignature,
@@ -43,6 +46,7 @@ class ReaderViewModel extends ChangeNotifier {
   ReaderTool _activeTool = ReaderTool.panAndSelect;
   Color _activeColor = const Color(0xFFFACC15);
   double _strokeWidth = 3.0;
+  double _opacity = 1.0;
   double _fontSize = 13.0;
   SavedSignature? _pendingSignature;
   String? _selectedAnnotationId;
@@ -59,6 +63,7 @@ class ReaderViewModel extends ChangeNotifier {
   ReaderTool get activeTool => _activeTool;
   Color get activeColor => _activeColor;
   double get strokeWidth => _strokeWidth;
+  double get opacity => _opacity;
   double get fontSize => _fontSize;
   SavedSignature? get pendingSignature => _pendingSignature;
   String? get selectedAnnotationId => _selectedAnnotationId;
@@ -113,13 +118,19 @@ class ReaderViewModel extends ChangeNotifier {
     if (signature != null) {
       _pendingSignature = signature;
     }
-    if (tool == ReaderTool.freehandInk &&
-        _activeColor == const Color(0xFFFACC15)) {
+    if ((tool == ReaderTool.freehandInk ||
+            tool == ReaderTool.shapeRect ||
+            tool == ReaderTool.shapeCircle ||
+            tool == ReaderTool.shapeArrow) &&
+        _activeColor == const Color(0xFFFACC15) &&
+        _opacity == 1.0) {
       _activeColor = const Color(0xFFD32F2F);
     } else if (tool == ReaderTool.formText) {
       _activeColor = const Color(0xFF0F172A);
+      _opacity = 1.0;
     } else if (tool == ReaderTool.stickyNote) {
       _activeColor = const Color(0xFFFDE047);
+      _opacity = 1.0;
     }
     notifyListeners();
   }
@@ -131,6 +142,11 @@ class ReaderViewModel extends ChangeNotifier {
 
   void setStrokeWidth(double width) {
     _strokeWidth = width;
+    notifyListeners();
+  }
+
+  void setOpacity(double value) {
+    _opacity = value.clamp(0.15, 1.0);
     notifyListeners();
   }
 
@@ -153,6 +169,24 @@ class ReaderViewModel extends ChangeNotifier {
 
   Future<void> setColorMode(ReaderColorMode mode) async {
     _preferences = _preferences.copyWith(colorMode: mode);
+    await _settingsRepository.savePreferences(_preferences);
+    notifyListeners();
+  }
+
+  Future<void> setKeepScreenOn(bool value) async {
+    _preferences = _preferences.copyWith(keepScreenOn: value);
+    await _settingsRepository.savePreferences(_preferences);
+    notifyListeners();
+  }
+
+  Future<void> setOrientationLock(ReaderOrientationLock lock) async {
+    _preferences = _preferences.copyWith(orientationLock: lock);
+    await _settingsRepository.savePreferences(_preferences);
+    notifyListeners();
+  }
+
+  Future<void> setTtsRate(double rate) async {
+    _preferences = _preferences.copyWith(ttsRate: rate);
     await _settingsRepository.savePreferences(_preferences);
     notifyListeners();
   }

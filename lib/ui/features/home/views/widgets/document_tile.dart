@@ -8,8 +8,11 @@ enum DocumentTileAction {
   open,
   share,
   rename,
+  setTag,
   extractPages,
   organizePages,
+  compress,
+  watermark,
   removeFromRecent,
   deleteFile,
 }
@@ -30,10 +33,13 @@ class DocumentTile extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final isEpub = entry.isEpub;
+    final badgeColor = isEpub ? const Color(0xFF0F766E) : AppTheme.brandRed;
     final hasProgress = entry.pageCount > 0;
     final subtitleText = [
       Formatters.fileSize(entry.sizeBytes),
-      if (hasProgress) 'Pág. ${entry.lastPage}/${entry.pageCount}',
+      if (hasProgress)
+        '${isEpub ? 'Cap.' : 'Pág.'} ${entry.lastPage}/${entry.pageCount}',
       Formatters.shortDate(entry.lastOpenedAt),
     ].join(' • ');
 
@@ -49,25 +55,27 @@ class DocumentTile extends StatelessWidget {
                 width: 44,
                 height: 52,
                 decoration: BoxDecoration(
-                  color: AppTheme.brandRed.withValues(alpha: 0.12),
+                  color: badgeColor.withValues(alpha: 0.12),
                   borderRadius: BorderRadius.circular(10),
                 ),
                 alignment: Alignment.center,
-                child: const Column(
+                child: Column(
                   mainAxisAlignment: MainAxisAlignment.center,
                   children: [
                     Icon(
-                      Icons.picture_as_pdf_rounded,
-                      color: AppTheme.brandRed,
+                      isEpub
+                          ? Icons.menu_book_rounded
+                          : Icons.picture_as_pdf_rounded,
+                      color: badgeColor,
                       size: 22,
                     ),
-                    SizedBox(height: 2),
+                    const SizedBox(height: 2),
                     Text(
-                      'PDF',
+                      isEpub ? 'EPUB' : 'PDF',
                       style: TextStyle(
                         fontSize: 9,
                         fontWeight: FontWeight.w800,
-                        color: AppTheme.brandRed,
+                        color: badgeColor,
                       ),
                     ),
                   ],
@@ -78,14 +86,45 @@ class DocumentTile extends StatelessWidget {
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    Text(
-                      entry.title,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: const TextStyle(
-                        fontSize: 15,
-                        fontWeight: FontWeight.w600,
-                      ),
+                    Row(
+                      children: [
+                        Expanded(
+                          child: Text(
+                            entry.title,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: const TextStyle(
+                              fontSize: 15,
+                              fontWeight: FontWeight.w600,
+                            ),
+                          ),
+                        ),
+                        if (entry.tag.isNotEmpty) ...[
+                          const SizedBox(width: 6),
+                          Container(
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 7,
+                              vertical: 2,
+                            ),
+                            decoration: BoxDecoration(
+                              color: Theme.of(
+                                context,
+                              ).colorScheme.primaryContainer,
+                              borderRadius: BorderRadius.circular(6),
+                            ),
+                            child: Text(
+                              entry.tag,
+                              style: TextStyle(
+                                fontSize: 10,
+                                fontWeight: FontWeight.w700,
+                                color: Theme.of(
+                                  context,
+                                ).colorScheme.onPrimaryContainer,
+                              ),
+                            ),
+                          ),
+                        ],
+                      ],
                     ),
                     const SizedBox(height: 4),
                     Text(
@@ -128,8 +167,8 @@ class DocumentTile extends StatelessWidget {
               PopupMenuButton<DocumentTileAction>(
                 tooltip: 'Más opciones',
                 onSelected: onAction,
-                itemBuilder: (context) => const [
-                  PopupMenuItem(
+                itemBuilder: (context) => [
+                  const PopupMenuItem(
                     value: DocumentTileAction.open,
                     child: ListTile(
                       leading: Icon(Icons.open_in_new_rounded),
@@ -141,13 +180,13 @@ class DocumentTile extends StatelessWidget {
                   PopupMenuItem(
                     value: DocumentTileAction.share,
                     child: ListTile(
-                      leading: Icon(Icons.share_outlined),
-                      title: Text('Compartir PDF'),
+                      leading: const Icon(Icons.share_outlined),
+                      title: Text(isEpub ? 'Compartir EPUB' : 'Compartir PDF'),
                       dense: true,
                       contentPadding: EdgeInsets.zero,
                     ),
                   ),
-                  PopupMenuItem(
+                  const PopupMenuItem(
                     value: DocumentTileAction.rename,
                     child: ListTile(
                       leading: Icon(Icons.drive_file_rename_outline_rounded),
@@ -156,27 +195,56 @@ class DocumentTile extends StatelessWidget {
                       contentPadding: EdgeInsets.zero,
                     ),
                   ),
-                  PopupMenuDivider(),
-                  PopupMenuItem(
-                    value: DocumentTileAction.extractPages,
+                  const PopupMenuItem(
+                    value: DocumentTileAction.setTag,
                     child: ListTile(
-                      leading: Icon(Icons.call_split_rounded),
-                      title: Text('Dividir / Extraer páginas'),
+                      leading: Icon(Icons.label_outline_rounded),
+                      title: Text('Etiqueta / Carpeta'),
                       dense: true,
                       contentPadding: EdgeInsets.zero,
                     ),
                   ),
-                  PopupMenuItem(
-                    value: DocumentTileAction.organizePages,
-                    child: ListTile(
-                      leading: Icon(Icons.grid_view_rounded),
-                      title: Text('Organizar y rotar páginas'),
-                      dense: true,
-                      contentPadding: EdgeInsets.zero,
+                  if (!isEpub) ...[
+                    const PopupMenuDivider(),
+                    const PopupMenuItem(
+                      value: DocumentTileAction.extractPages,
+                      child: ListTile(
+                        leading: Icon(Icons.call_split_rounded),
+                        title: Text('Dividir / Extraer páginas'),
+                        dense: true,
+                        contentPadding: EdgeInsets.zero,
+                      ),
                     ),
-                  ),
-                  PopupMenuDivider(),
-                  PopupMenuItem(
+                    const PopupMenuItem(
+                      value: DocumentTileAction.organizePages,
+                      child: ListTile(
+                        leading: Icon(Icons.grid_view_rounded),
+                        title: Text('Organizar y rotar páginas'),
+                        dense: true,
+                        contentPadding: EdgeInsets.zero,
+                      ),
+                    ),
+                    const PopupMenuItem(
+                      value: DocumentTileAction.compress,
+                      child: ListTile(
+                        leading: Icon(Icons.compress_rounded),
+                        title: Text('Comprimir PDF'),
+                        dense: true,
+                        contentPadding: EdgeInsets.zero,
+                      ),
+                    ),
+                    const PopupMenuItem(
+                      value: DocumentTileAction.watermark,
+                      child: ListTile(
+                        leading: Icon(Icons.branding_watermark_outlined),
+                        title: Text('Agregar marca de agua'),
+                        dense: true,
+                        contentPadding: EdgeInsets.zero,
+                      ),
+                    ),
+                  ],
+                  const PopupMenuDivider(),
+                  const PopupMenuItem(
                     value: DocumentTileAction.removeFromRecent,
                     child: ListTile(
                       leading: Icon(Icons.playlist_remove_rounded),
@@ -185,7 +253,7 @@ class DocumentTile extends StatelessWidget {
                       contentPadding: EdgeInsets.zero,
                     ),
                   ),
-                  PopupMenuItem(
+                  const PopupMenuItem(
                     value: DocumentTileAction.deleteFile,
                     child: ListTile(
                       leading: Icon(

@@ -6,6 +6,9 @@ enum AnnotationType {
   underline,
   strikethrough,
   ink,
+  rect,
+  circle,
+  arrow,
   stickyNote,
   textBox,
   signature,
@@ -119,6 +122,7 @@ class PdfAnnotation {
     this.points = const [],
     this.bounds,
     this.strokeWidth = 3.0,
+    this.opacity = 1.0,
     this.fontSize = 14.0,
     this.text = '',
     this.signaturePngBase64,
@@ -133,18 +137,20 @@ class PdfAnnotation {
   /// Used for text markup (highlight, underline, strikethrough).
   final List<NormalizedRect> rects;
 
-  /// Used for freehand ink drawing.
+  /// Used for freehand ink drawing and arrows.
   final List<NormalizedPoint> points;
 
-  /// Used for stickyNote, textBox (form field), and placed signature.
+  /// Used for rect, circle, stickyNote, textBox (form field), and placed signature.
   final NormalizedRect? bounds;
 
   final double strokeWidth;
+  final double opacity;
   final double fontSize;
   final String text;
   final String? signaturePngBase64;
 
-  Color get color => Color(colorValue);
+  Color get color =>
+      Color(colorValue).withValues(alpha: opacity.clamp(0.1, 1.0));
 
   PdfAnnotation copyWith({
     int? colorValue,
@@ -152,6 +158,7 @@ class PdfAnnotation {
     List<NormalizedPoint>? points,
     NormalizedRect? bounds,
     double? strokeWidth,
+    double? opacity,
     double? fontSize,
     String? text,
     String? signaturePngBase64,
@@ -166,6 +173,7 @@ class PdfAnnotation {
       points: points ?? this.points,
       bounds: bounds ?? this.bounds,
       strokeWidth: strokeWidth ?? this.strokeWidth,
+      opacity: opacity ?? this.opacity,
       fontSize: fontSize ?? this.fontSize,
       text: text ?? this.text,
       signaturePngBase64: signaturePngBase64 ?? this.signaturePngBase64,
@@ -182,6 +190,7 @@ class PdfAnnotation {
     'points': points.map((pt) => pt.toJson()).toList(),
     'bounds': bounds?.toJson(),
     'strokeWidth': strokeWidth,
+    'opacity': opacity,
     'fontSize': fontSize,
     'text': text,
     'signaturePngBase64': signaturePngBase64,
@@ -218,6 +227,7 @@ class PdfAnnotation {
           ? NormalizedRect.fromJson(rawBounds.cast<String, Object?>())
           : null,
       strokeWidth: (json['strokeWidth'] as num?)?.toDouble() ?? 3.0,
+      opacity: (json['opacity'] as num?)?.toDouble() ?? 1.0,
       fontSize: (json['fontSize'] as num?)?.toDouble() ?? 14.0,
       text: (json['text'] as String?) ?? '',
       signaturePngBase64: json['signaturePngBase64'] as String?,

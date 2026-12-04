@@ -1,7 +1,6 @@
 import 'dart:io';
-import 'dart:ui';
 
-import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:libre_pdf/app.dart';
 import 'package:libre_pdf/data/repositories/document_data_repository.dart';
@@ -131,10 +130,20 @@ void main() {
   ) async {
     SharedPreferences.setMockInitialValues({'pdfgo_seeded_sample_v1': true});
     final prefs = await SharedPreferences.getInstance();
-    final tempDir = await Directory.systemTemp.createTemp('pdfgo_widget_');
-    addTearDown(() async {
+    final tempDir = Directory.systemTemp.createTempSync('pdfgo_widget_');
+    const pathProviderChannel = MethodChannel(
+      'plugins.flutter.io/path_provider',
+    );
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+        .setMockMethodCallHandler(
+          pathProviderChannel,
+          (_) async => tempDir.path,
+        );
+    addTearDown(() {
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(pathProviderChannel, null);
       if (tempDir.existsSync()) {
-        await tempDir.delete(recursive: true);
+        tempDir.deleteSync(recursive: true);
       }
     });
 
@@ -155,6 +164,7 @@ void main() {
       settingsRepository: settingsRepo,
     );
 
+    await tester.runAsync(() => homeVm.initialize());
     await tester.pumpWidget(
       PdfGoApp(
         homeViewModel: homeVm,
@@ -176,9 +186,14 @@ void main() {
     await tester.tap(find.text('Herramientas'));
     await tester.pumpAndSettle();
 
+    expect(find.text('Escáner / Fotos a PDF'), findsOneWidget);
     expect(find.text('Unir PDFs'), findsOneWidget);
     expect(find.text('Dividir / Extraer'), findsOneWidget);
     expect(find.text('Organizar y Rotar'), findsOneWidget);
+    await tester.drag(find.text('Unir PDFs'), const Offset(0, -350));
+    await tester.pumpAndSettle();
+    expect(find.text('Comprimir PDF'), findsOneWidget);
+    expect(find.text('Marca de agua'), findsOneWidget);
     expect(find.text('Mis Firmas'), findsOneWidget);
   });
 }
