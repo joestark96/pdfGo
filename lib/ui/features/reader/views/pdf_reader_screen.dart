@@ -58,21 +58,30 @@ class _PdfReaderScreenState extends State<PdfReaderScreen> {
   final Set<int> _renderingInFlight = {};
   final Map<int, GlobalKey> _pageKeys = {};
 
+  final Set<int> _activePointers = {};
+  double _currentZoom = 1.0;
+
   bool _showChrome = true;
   bool _showAnnotationBar = false;
 
   static const List<Color> _palette = [
-    Color(0xFFFACC15), // Amarillo
-    Color(0xFFD32F2F), // Rojo
-    Color(0xFF2563EB), // Azul
-    Color(0xFF16A34A), // Verde
-    Color(0xFF9333EA), // Morado
+    Color(0xFFFFFFFF), // Blanco (ideal para corregir o fondos oscuros)
     Color(0xFF0F172A), // Negro tinta
+    Color(0xFF64748B), // Gris
+    Color(0xFFD32F2F), // Rojo
+    Color(0xFFEA580C), // Naranja
+    Color(0xFFFACC15), // Amarillo
+    Color(0xFF16A34A), // Verde
+    Color(0xFF0891B2), // Cian
+    Color(0xFF2563EB), // Azul
+    Color(0xFF9333EA), // Morado
+    Color(0xFFDB2777), // Rosa
   ];
 
   @override
   void initState() {
     super.initState();
+    _zoomController.addListener(_onZoomChanged);
     _pageController = PageController(
       initialPage: max(0, widget.initialPage - 1),
     );
@@ -84,6 +93,16 @@ class _PdfReaderScreenState extends State<PdfReaderScreen> {
       pdfService: widget.pdfService,
     )..initialize(initialPage: widget.initialPage);
     _openDocument();
+  }
+
+  void _onZoomChanged() {
+    final z = _zoomController.value.getMaxScaleOnAxis();
+    final wasZoomed = _currentZoom > 1.02;
+    final isZoomed = z > 1.02;
+    _currentZoom = z;
+    if (wasZoomed != isZoomed && mounted) {
+      setState(() {});
+    }
   }
 
   Future<void> _openDocument({String? password}) async {
@@ -123,6 +142,7 @@ class _PdfReaderScreenState extends State<PdfReaderScreen> {
 
   @override
   void dispose() {
+    _zoomController.removeListener(_onZoomChanged);
     _document?.close();
     _verticalController.dispose();
     _pageController.dispose();
@@ -820,18 +840,25 @@ class _PdfReaderScreenState extends State<PdfReaderScreen> {
           bodyContent = LayoutBuilder(
             builder: (context, constraints) {
               final pageWidth = max(240.0, constraints.maxWidth - 16);
+              final isMultiTouch = _activePointers.length >= 2;
+              final isZoomed = _currentZoom > 1.02;
+              final allowListScroll =
+                  isPanningEnabled && !isMultiTouch && !isZoomed;
 
               Widget scrollSurface;
               if (isHorizontal) {
                 scrollSurface = PageView.builder(
                   controller: _pageController,
-                  physics: isPanningEnabled
+                  physics: allowListScroll
                       ? const PageScrollPhysics()
                       : const NeverScrollableScrollPhysics(),
                   itemCount: doc.pagesCount,
                   onPageChanged: (idx) => _viewModel.onPageChanged(idx + 1),
                   itemBuilder: (context, index) {
                     return SingleChildScrollView(
+                      physics: allowListScroll
+                          ? const BouncingScrollPhysics()
+                          : const NeverScrollableScrollPhysics(),
                       padding: const EdgeInsets.all(8),
                       child: _buildPageCanvas(context, index + 1, pageWidth),
                     );
@@ -840,7 +867,7 @@ class _PdfReaderScreenState extends State<PdfReaderScreen> {
               } else {
                 scrollSurface = ListView.builder(
                   controller: _verticalController,
-                  physics: isPanningEnabled
+                  physics: allowListScroll
                       ? const BouncingScrollPhysics()
                       : const NeverScrollableScrollPhysics(),
                   padding: const EdgeInsets.symmetric(
@@ -874,24 +901,57 @@ class _PdfReaderScreenState extends State<PdfReaderScreen> {
                 );
               }
 
-              Widget interactive = InteractiveViewer(
-                transformationController: _zoomController,
-                panEnabled: isPanningEnabled,
-                scaleEnabled: isPanningEnabled,
-                minScale: 1.0,
-                maxScale: 4.0,
-                child: GestureDetector(
-                  behavior: HitTestBehavior.translucent,
-                  onTap: isPanningEnabled
-                      ? () {
-                          if (_viewModel.selectedAnnotationId != null) {
-                            _viewModel.selectAnnotation(null);
-                          } else {
-                            setState(() => _showChrome = !_showChrome);
+              Widget interactive = Listener(
+                onPointerDown: (e) {
+                  _activePointers.add(e.pointer);
+                  if (_activePointers.length == 2 && mounted) {
+                    setState(() {});
+                  }
+                },
+                onPointerUp: (e) {
+                  final hadTwo = _activePointers.length >= 2;
+                  _activePointers.remove(e.pointer);
+                  if (hadTwo && _activePointers.length < 2 && mounted) {
+                    setState(() {});
+                  }
+                },
+                onPointerCancel: (e) {
+                  final hadTwo = _activePointers.length >= 2;
+                  _activePointers.remove(e.pointer);
+                  if (hadTwo && _activePointers.length < 2 && mounted) {
+                    setState(() {});
+                  }
+                },
+                child: InteractiveViewer(
+                  transformationController: _zoomController,
+                  // 2 fingers can always pan + zoom (even while drawing/annotating),
+                  // and 1 finger pans when zoomed in during normal reading mode.
+                  panEnabled: isMultiTouch || (isPanningEnabled && isZoomed),
+                  scaleEnabled: isPanningEnabled || isMultiTouch,
+                  minScale: 1.0,
+                  maxScale: 4.5,
+                  child: GestureDetector(
+                    behavior: HitTestBehavior.translucent,
+                    onTap: isPanningEnabled
+                        ? () {
+                            if (_viewModel.selectedAnnotationId != null) {
+                              _viewModel.selectAnnotation(null);
+                            } else {
+                              setState(() => _showChrome = !_showChrome);
+                            }
                           }
-                        }
-                      : null,
-                  child: scrollSurface,
+                        : null,
+                    onDoubleTap: isPanningEnabled
+                        ? () {
+                            if (_currentZoom > 1.1) {
+                              _zoomController.value = Matrix4.identity();
+                            } else {
+                              _changeZoom(2.0);
+                            }
+                          }
+                        : null,
+                    child: scrollSurface,
+                  ),
                 ),
               );
 
@@ -916,6 +976,20 @@ class _PdfReaderScreenState extends State<PdfReaderScreen> {
           body: Stack(
             children: [
               Positioned.fill(child: bodyContent),
+              if (_currentZoom > 1.05)
+                Positioned(
+                  top: 12,
+                  right: 12,
+                  child: ActionChip(
+                    avatar: const Icon(Icons.zoom_out_map_rounded, size: 16),
+                    label: Text(
+                      '${_currentZoom.toStringAsFixed(1)}x • Restablecer',
+                    ),
+                    onPressed: () {
+                      _zoomController.value = Matrix4.identity();
+                    },
+                  ),
+                ),
               if (_viewModel.isExporting)
                 Container(
                   color: Colors.black45,
@@ -1071,44 +1145,66 @@ class _PdfReaderScreenState extends State<PdfReaderScreen> {
               if (activeTool == ReaderTool.freehandInk ||
                   activeTool == ReaderTool.formText)
                 Padding(
-                  padding: const EdgeInsets.fromLTRB(14, 8, 14, 2),
+                  padding: const EdgeInsets.fromLTRB(12, 8, 12, 2),
                   child: Row(
                     children: [
-                      for (final c in _palette)
-                        Padding(
-                          padding: const EdgeInsets.only(right: 8),
-                          child: GestureDetector(
-                            onTap: () => _viewModel.setActiveColor(c),
-                            child: Container(
-                              width: 24,
-                              height: 24,
-                              decoration: BoxDecoration(
-                                color: c,
-                                shape: BoxShape.circle,
-                                border: Border.all(
-                                  color: _viewModel.activeColor == c
-                                      ? Theme.of(context).colorScheme.primary
-                                      : Colors.grey.shade400,
-                                  width: _viewModel.activeColor == c ? 2.5 : 1,
+                      Expanded(
+                        child: SingleChildScrollView(
+                          scrollDirection: Axis.horizontal,
+                          child: Row(
+                            children: [
+                              for (final c in _palette)
+                                Padding(
+                                  padding: const EdgeInsets.only(right: 8),
+                                  child: GestureDetector(
+                                    onTap: () => _viewModel.setActiveColor(c),
+                                    child: Container(
+                                      width: 26,
+                                      height: 26,
+                                      decoration: BoxDecoration(
+                                        color: c,
+                                        shape: BoxShape.circle,
+                                        border: Border.all(
+                                          color: _viewModel.activeColor == c
+                                              ? Theme.of(
+                                                  context,
+                                                ).colorScheme.primary
+                                              : Colors.grey.shade400,
+                                          width: _viewModel.activeColor == c
+                                              ? 2.8
+                                              : 1.2,
+                                        ),
+                                      ),
+                                      child: _viewModel.activeColor == c
+                                          ? Icon(
+                                              Icons.check_rounded,
+                                              size: 14,
+                                              color: c.computeLuminance() > 0.6
+                                                  ? Colors.black87
+                                                  : Colors.white,
+                                            )
+                                          : null,
+                                    ),
+                                  ),
                                 ),
-                              ),
-                            ),
+                            ],
                           ),
                         ),
-                      const Spacer(),
+                      ),
+                      const SizedBox(width: 6),
                       if (activeTool == ReaderTool.freehandInk)
                         SizedBox(
-                          width: 110,
+                          width: 96,
                           child: Slider(
                             value: _viewModel.strokeWidth,
                             min: 1.5,
-                            max: 10.0,
+                            max: 12.0,
                             onChanged: _viewModel.setStrokeWidth,
                           ),
                         )
                       else
                         SizedBox(
-                          width: 110,
+                          width: 96,
                           child: Slider(
                             value: _viewModel.fontSize,
                             min: 9.0,

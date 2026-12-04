@@ -49,6 +49,11 @@ class PageAnnotationOverlay extends StatefulWidget {
 
 class _PageAnnotationOverlayState extends State<PageAnnotationOverlay> {
   List<NormalizedPoint>? _currentInkPoints;
+  final Set<int> _downPointers = {};
+  bool _multiTouchAborted = false;
+  int? _activePointerId;
+  Offset? _downPosition;
+  bool _movedSignificantly = false;
 
   Size get _size => widget.pageRect.size;
 
@@ -83,6 +88,118 @@ class _PageAnnotationOverlayState extends State<PageAnnotationOverlay> {
           return;
         }
       }
+    }
+  }
+
+  void _handlePointerDown(PointerDownEvent event) {
+    _downPointers.add(event.pointer);
+
+    // If a second finger touches down, immediately abort any active 1-finger
+    // stroke/tap so the user can pinch-zoom and 2-finger pan cleanly.
+    if (_downPointers.length >= 2) {
+      if (_currentInkPoints != null || _activePointerId != null) {
+        setState(() {
+          _currentInkPoints = null;
+          _activePointerId = null;
+          _multiTouchAborted = true;
+        });
+      } else {
+        _multiTouchAborted = true;
+      }
+      return;
+    }
+
+    _multiTouchAborted = false;
+    _activePointerId = event.pointer;
+    _downPosition = event.localPosition;
+    _movedSignificantly = false;
+
+    if (widget.activeTool == ReaderTool.freehandInk) {
+      setState(() {
+        _currentInkPoints = [
+          NormalizedPoint.fromOffset(event.localPosition, _size),
+        ];
+      });
+    } else if (widget.activeTool == ReaderTool.eraser) {
+      _eraseNearPoint(event.localPosition);
+    }
+  }
+
+  void _handlePointerMove(PointerMoveEvent event) {
+    if (_multiTouchAborted ||
+        _downPointers.length >= 2 ||
+        event.pointer != _activePointerId) {
+      return;
+    }
+
+    if (_downPosition != null &&
+        (event.localPosition - _downPosition!).distance > 8.0) {
+      _movedSignificantly = true;
+    }
+
+    if (widget.activeTool == ReaderTool.freehandInk) {
+      setState(() {
+        _currentInkPoints?.add(
+          NormalizedPoint.fromOffset(event.localPosition, _size),
+        );
+      });
+    } else if (widget.activeTool == ReaderTool.eraser) {
+      _eraseNearPoint(event.localPosition);
+    }
+  }
+
+  void _handlePointerUpOrCancel(PointerEvent event, {required bool isCancel}) {
+    _downPointers.remove(event.pointer);
+
+    final wasActivePointer = event.pointer == _activePointerId;
+    if (wasActivePointer) {
+      final pts = _currentInkPoints;
+      final aborted = _multiTouchAborted || isCancel;
+      final wasTap = !_movedSignificantly;
+
+      setState(() {
+        _currentInkPoints = null;
+        _activePointerId = null;
+      });
+
+      if (!aborted) {
+        if (widget.activeTool == ReaderTool.freehandInk &&
+            pts != null &&
+            pts.isNotEmpty) {
+          widget.onAddAnnotation(
+            PdfAnnotation(
+              id: 'ink_${DateTime.now().microsecondsSinceEpoch}',
+              pageNumber: widget.pageNumber,
+              type: AnnotationType.ink,
+              colorValue: widget.activeColor.toARGB32(),
+              strokeWidth: widget.strokeWidth,
+              points: pts,
+              createdAt: DateTime.now(),
+            ),
+          );
+        } else if (wasTap && event is PointerUpEvent) {
+          final pt = NormalizedPoint.fromOffset(event.localPosition, _size);
+          switch (widget.activeTool) {
+            case ReaderTool.stickyNote:
+              widget.onTapCreateStickyNote(pt);
+            case ReaderTool.formText:
+              widget.onTapCreateFormText(pt);
+            case ReaderTool.placeSignature:
+              widget.onTapPlaceSignature(pt);
+            case ReaderTool.eraser:
+              _eraseNearPoint(event.localPosition);
+            case ReaderTool.freehandInk:
+            case ReaderTool.panAndSelect:
+              break;
+          }
+        }
+      }
+    }
+
+    if (_downPointers.isEmpty) {
+      _multiTouchAborted = false;
+      _downPosition = null;
+      _movedSignificantly = false;
     }
   }
 
@@ -126,77 +243,18 @@ class _PageAnnotationOverlayState extends State<PageAnnotationOverlay> {
             ),
           ),
 
-          // Full-page gesture surface only when an active creation/eraser tool is selected
+          // Multi-touch aware surface: 1 finger draws/annotates, 2+ fingers pass through to InteractiveViewer
           if (_capturesCanvasGestures)
             Positioned.fill(
-              child: GestureDetector(
-                behavior: HitTestBehavior.opaque,
-                onTapUp: (details) {
-                  final pt = NormalizedPoint.fromOffset(
-                    details.localPosition,
-                    _size,
-                  );
-                  switch (widget.activeTool) {
-                    case ReaderTool.stickyNote:
-                      widget.onTapCreateStickyNote(pt);
-                    case ReaderTool.formText:
-                      widget.onTapCreateFormText(pt);
-                    case ReaderTool.placeSignature:
-                      widget.onTapPlaceSignature(pt);
-                    case ReaderTool.eraser:
-                      _eraseNearPoint(details.localPosition);
-                    case ReaderTool.freehandInk:
-                    case ReaderTool.panAndSelect:
-                      break;
-                  }
-                },
-                onPanStart: widget.activeTool == ReaderTool.freehandInk
-                    ? (details) {
-                        setState(() {
-                          _currentInkPoints = [
-                            NormalizedPoint.fromOffset(
-                              details.localPosition,
-                              _size,
-                            ),
-                          ];
-                        });
-                      }
-                    : widget.activeTool == ReaderTool.eraser
-                    ? (details) => _eraseNearPoint(details.localPosition)
-                    : null,
-                onPanUpdate: widget.activeTool == ReaderTool.freehandInk
-                    ? (details) {
-                        setState(() {
-                          _currentInkPoints?.add(
-                            NormalizedPoint.fromOffset(
-                              details.localPosition,
-                              _size,
-                            ),
-                          );
-                        });
-                      }
-                    : widget.activeTool == ReaderTool.eraser
-                    ? (details) => _eraseNearPoint(details.localPosition)
-                    : null,
-                onPanEnd: widget.activeTool == ReaderTool.freehandInk
-                    ? (_) {
-                        final pts = _currentInkPoints;
-                        setState(() => _currentInkPoints = null);
-                        if (pts != null && pts.isNotEmpty) {
-                          widget.onAddAnnotation(
-                            PdfAnnotation(
-                              id: 'ink_${DateTime.now().microsecondsSinceEpoch}',
-                              pageNumber: widget.pageNumber,
-                              type: AnnotationType.ink,
-                              colorValue: widget.activeColor.toARGB32(),
-                              strokeWidth: widget.strokeWidth,
-                              points: pts,
-                              createdAt: DateTime.now(),
-                            ),
-                          );
-                        }
-                      }
-                    : null,
+              child: Listener(
+                behavior: HitTestBehavior.translucent,
+                onPointerDown: _handlePointerDown,
+                onPointerMove: _handlePointerMove,
+                onPointerUp: (e) =>
+                    _handlePointerUpOrCancel(e, isCancel: false),
+                onPointerCancel: (e) =>
+                    _handlePointerUpOrCancel(e, isCancel: true),
+                child: const SizedBox.expand(),
               ),
             ),
 
