@@ -8,6 +8,7 @@ import 'package:libre_pdf/data/repositories/library_repository.dart';
 import 'package:libre_pdf/data/repositories/settings_repository.dart';
 import 'package:libre_pdf/data/services/intent_service.dart';
 import 'package:libre_pdf/data/services/local_storage_service.dart';
+import 'package:libre_pdf/data/services/music_playback_service.dart';
 import 'package:libre_pdf/data/services/musicxml_parser.dart';
 import 'package:libre_pdf/data/services/pdf_manipulation_service.dart';
 import 'package:libre_pdf/domain/models/pdf_annotation.dart';
@@ -238,4 +239,48 @@ void main() {
     expect(measure.notes.first.step, equals('G'));
     expect(measure.notes.last.isRest, isTrue);
   });
+
+  test(
+    'MusicPlaybackService computes accurate note frequencies and durations',
+    () {
+      expect(
+        MusicPlaybackService.noteToFrequency('A', 0, 4),
+        closeTo(440.0, 0.01),
+      );
+      expect(
+        MusicPlaybackService.noteToFrequency('C', 0, 4),
+        closeTo(261.63, 0.05),
+      );
+      expect(
+        MusicPlaybackService.noteDurationMs('quarter', 0, 120),
+        equals(500),
+      );
+      expect(
+        MusicPlaybackService.noteDurationMs('quarter', 1, 120),
+        equals(750),
+      );
+    },
+  );
+
+  test(
+    'MusicPlaybackService computes accurate note frequencies and durations',
+    () {
+      expect(
+        MusicPlaybackService.noteToFrequency('A', 0, 4),
+        closeTo(440.0, 0.01),
+      );
+      expect(
+        MusicPlaybackService.noteToFrequency('C', 0, 4),
+        closeTo(261.63, 0.05),
+      );
+      expect(
+        MusicPlaybackService.noteDurationMs('quarter', 0, 120),
+        equals(500),
+      );
+      expect(
+        MusicPlaybackService.noteDurationMs('quarter', 1, 120),
+        equals(750),
+      );
+    },
+  );
 }

@@ -73,6 +73,7 @@ class _PdfReaderScreenState extends State<PdfReaderScreen> {
 
   final MetronomeService _metronome = MetronomeService();
   final FocusNode _keyboardFocusNode = FocusNode();
+  bool _looksLikeScore = false;
   bool _scoreMode = false;
   bool _autoScroll = false;
   double _autoScrollSpeed = 24;
@@ -164,6 +165,7 @@ class _PdfReaderScreenState extends State<PdfReaderScreen> {
         _loadError = null;
       });
       _viewModel.onDocumentReady(doc.pagesCount);
+      _detectIfScore();
       if (widget.initialPage > 1 && widget.initialPage <= doc.pagesCount) {
         WidgetsBinding.instance.addPostFrameCallback((_) {
           _goToPage(widget.initialPage);
@@ -207,6 +209,70 @@ class _PdfReaderScreenState extends State<PdfReaderScreen> {
       await _ttsService.stop();
     } else if (!_ttsService.isSpeaking) {
       await _speakCurrentPage();
+    }
+  }
+
+  Future<void> _detectIfScore() async {
+    var detected = false;
+    final lowerName = p.basename(widget.filePath).toLowerCase();
+    const keywords = [
+      'partitura',
+      'score',
+      'sheet',
+      'piano',
+      'guitar',
+      'tab',
+      'chords',
+      'acordes',
+      'sonata',
+      'vals',
+      'etude',
+      'estudio',
+      'bach',
+      'mozart',
+      'chopin',
+      'beethoven',
+      'music',
+      'cancion',
+      'songbook',
+    ];
+    if (keywords.any(lowerName.contains)) {
+      detected = true;
+    }
+
+    if (!detected) {
+      try {
+        final books = await widget.libraryRepository.loadBooks();
+        final canonical = p.canonicalize(widget.filePath);
+        final match = books
+            .where((b) => p.canonicalize(b.path) == canonical)
+            .firstOrNull;
+        if (match?.tag == 'Partituras') {
+          detected = true;
+        }
+      } catch (_) {}
+    }
+
+    if (!detected) {
+      try {
+        _cachedPagesText ??= await ReadPdfText.getPDFtextPaginated(
+          widget.filePath,
+        );
+        final sample = _cachedPagesText!.take(2).join('\n').toLowerCase();
+        final hasMusicCue = RegExp(
+          r'\b(allegro|andante|moderato|adagio|largo|presto|bpm|capo|clef|transpos)\b|[𝄞𝄢♯♭]',
+        ).hasMatch(sample);
+        final chordMatches = RegExp(
+          r'\b[A-G][#b]?(?:maj7|m7|min7|dim|aug|sus[24]|m|7)\b',
+        ).allMatches(_cachedPagesText!.take(2).join('\n')).length;
+        if (hasMusicCue || chordMatches >= 4) {
+          detected = true;
+        }
+      } catch (_) {}
+    }
+
+    if (detected && mounted && !_looksLikeScore) {
+      setState(() => _looksLikeScore = true);
     }
   }
 
@@ -1611,14 +1677,15 @@ class _PdfReaderScreenState extends State<PdfReaderScreen> {
         style: const TextStyle(fontSize: 16),
       ),
       actions: [
-        IconButton(
-          tooltip: 'Modo Partitura (Beta)',
-          onPressed: _toggleScoreMode,
-          icon: Icon(
-            _scoreMode ? Icons.music_note_rounded : Icons.music_note_outlined,
-            color: _scoreMode ? AppTheme.brandRed : null,
+        if (_looksLikeScore || _scoreMode)
+          IconButton(
+            tooltip: 'Modo Partitura (Beta)',
+            onPressed: _toggleScoreMode,
+            icon: Icon(
+              _scoreMode ? Icons.music_note_rounded : Icons.music_note_outlined,
+              color: _scoreMode ? AppTheme.brandRed : null,
+            ),
           ),
-        ),
         IconButton(
           tooltip: 'Leer en voz alta (Text Aloud)',
           onPressed: _toggleTtsBar,
@@ -1649,6 +1716,8 @@ class _PdfReaderScreenState extends State<PdfReaderScreen> {
         PopupMenuButton<String>(
           onSelected: (action) async {
             switch (action) {
+              case 'score_mode':
+                await _toggleScoreMode();
               case 'bookmarks':
                 await _openBookmarksSheet();
               case 'thumbnails':
@@ -1667,6 +1736,22 @@ class _PdfReaderScreenState extends State<PdfReaderScreen> {
             }
           },
           itemBuilder: (context) => [
+            PopupMenuItem(
+              value: 'score_mode',
+              child: ListTile(
+                leading: Icon(
+                  Icons.music_note_rounded,
+                  color: _scoreMode ? AppTheme.brandRed : null,
+                ),
+                title: Text(
+                  _scoreMode
+                      ? 'Salir de Modo Partitura'
+                      : 'Modo Partitura (Beta)',
+                ),
+                dense: true,
+                contentPadding: EdgeInsets.zero,
+              ),
+            ),
             const PopupMenuItem(
               value: 'bookmarks',
               child: ListTile(

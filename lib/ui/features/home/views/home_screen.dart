@@ -49,7 +49,7 @@ class HomeScreen extends StatefulWidget {
 }
 
 class _HomeScreenState extends State<HomeScreen> {
-  static const String _appVersion = '1.0.5';
+  static const String _appVersion = '1.0.6';
   int _selectedTab = 0;
   bool _isSearching = false;
   bool _isImportingPdf = false;

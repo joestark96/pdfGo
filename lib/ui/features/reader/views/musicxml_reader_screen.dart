@@ -8,6 +8,7 @@ import 'package:wakelock_plus/wakelock_plus.dart';
 import '../../../../data/repositories/library_repository.dart';
 import '../../../../data/repositories/settings_repository.dart';
 import '../../../../data/services/metronome_service.dart';
+import '../../../../data/services/music_playback_service.dart';
 import '../../../../data/services/musicxml_parser.dart';
 import '../../../../domain/models/reader_preferences.dart';
 import '../../../core/app_theme.dart';
@@ -31,6 +32,7 @@ class MusicXmlReaderScreen extends StatefulWidget {
 class _MusicXmlReaderScreenState extends State<MusicXmlReaderScreen> {
   final MusicXmlParser _parser = const MusicXmlParser();
   final MetronomeService _metronome = MetronomeService();
+  final MusicPlaybackService _playback = MusicPlaybackService();
   final ScrollController _scrollController = ScrollController();
   final FocusNode _focusNode = FocusNode();
 
@@ -59,6 +61,7 @@ class _MusicXmlReaderScreenState extends State<MusicXmlReaderScreen> {
       final score = await _parser.parseFile(widget.filePath);
       if (!mounted) return;
       _metronome.setBpm(score.initialTempo);
+      _playback.setBpm(score.initialTempo);
       if (score.parts.isNotEmpty && score.parts.first.measures.isNotEmpty) {
         _metronome.setBeatsPerMeasure(score.parts.first.measures.first.beats);
       }
@@ -87,6 +90,7 @@ class _MusicXmlReaderScreenState extends State<MusicXmlReaderScreen> {
   @override
   void dispose() {
     _autoScrollTimer?.cancel();
+    _playback.dispose();
     _metronome.dispose();
     _scrollController.dispose();
     _focusNode.dispose();
@@ -301,41 +305,55 @@ class _MusicXmlReaderScreenState extends State<MusicXmlReaderScreen> {
                       rows.add(currentPart.measures.sublist(i, end));
                     }
 
-                    return ListView.builder(
-                      controller: _scrollController,
-                      padding: const EdgeInsets.fromLTRB(12, 16, 12, 140),
-                      itemCount: rows.length,
-                      itemBuilder: (context, rowIdx) {
-                        final rowMeasures = rows[rowIdx];
-                        return Padding(
-                          padding: const EdgeInsets.only(bottom: 18),
-                          child: SizedBox(
-                            height: 150 * _zoom,
-                            width: double.infinity,
-                            child: CustomPaint(
-                              painter: _StaffSystemPainter(
-                                measures: rowMeasures,
-                                inkColor: _inkColor,
-                                accentColor: AppTheme.brandRed,
-                                showInitialClef: true,
-                                zoom: _zoom,
+                    return ListenableBuilder(
+                      listenable: _playback,
+                      builder: (context, _) {
+                        return ListView.builder(
+                          controller: _scrollController,
+                          padding: const EdgeInsets.fromLTRB(12, 16, 12, 140),
+                          itemCount: rows.length,
+                          itemBuilder: (context, rowIdx) {
+                            final rowMeasures = rows[rowIdx];
+                            final rowStartMeasure = rowIdx * perRow;
+                            final activeIdx = _playback.activeMeasureIndex;
+                            final localActive =
+                                (activeIdx >= rowStartMeasure &&
+                                    activeIdx <
+                                        rowStartMeasure + rowMeasures.length)
+                                ? activeIdx - rowStartMeasure
+                                : -1;
+                            return Padding(
+                              padding: const EdgeInsets.only(bottom: 18),
+                              child: SizedBox(
+                                height: 150 * _zoom,
+                                width: double.infinity,
+                                child: CustomPaint(
+                                  painter: _StaffSystemPainter(
+                                    measures: rowMeasures,
+                                    inkColor: _inkColor,
+                                    accentColor: AppTheme.brandRed,
+                                    showInitialClef: true,
+                                    zoom: _zoom,
+                                    activeMeasureIndex: localActive,
+                                  ),
+                                ),
                               ),
-                            ),
-                          ),
+                            );
+                          },
                         );
                       },
                     );
                   },
                 ),
               ),
-        bottomNavigationBar: _zenMode ? null : _buildMusicStandBar(),
+        bottomNavigationBar: _zenMode ? null : _buildMusicStandBar(currentPart),
       ),
     );
   }
 
-  Widget _buildMusicStandBar() {
+  Widget _buildMusicStandBar(MusicPart? currentPart) {
     return ListenableBuilder(
-      listenable: _metronome,
+      listenable: Listenable.merge([_metronome, _playback]),
       builder: (context, _) {
         return Material(
           elevation: 8,
@@ -349,6 +367,30 @@ class _MusicXmlReaderScreenState extends State<MusicXmlReaderScreen> {
                 children: [
                   Row(
                     children: [
+                      if (currentPart != null) ...[
+                        FilledButton.icon(
+                          style: FilledButton.styleFrom(
+                            padding: const EdgeInsets.symmetric(horizontal: 10),
+                          ),
+                          onPressed: () {
+                            if (_playback.isPlaying) {
+                              _playback.stop();
+                            } else {
+                              _playback.playPart(currentPart);
+                            }
+                          },
+                          icon: Icon(
+                            _playback.isPlaying
+                                ? Icons.stop_rounded
+                                : Icons.volume_up_rounded,
+                            size: 18,
+                          ),
+                          label: Text(
+                            _playback.isPlaying ? 'Detener' : 'Escuchar',
+                          ),
+                        ),
+                        const SizedBox(width: 6),
+                      ],
                       IconButton.filledTonal(
                         tooltip: _metronome.isPlaying
                             ? 'Detener metrónomo'
@@ -360,23 +402,40 @@ class _MusicXmlReaderScreenState extends State<MusicXmlReaderScreen> {
                               : Icons.play_arrow_rounded,
                         ),
                       ),
-                      const SizedBox(width: 8),
+                      const SizedBox(width: 4),
                       IconButton(
+                        visualDensity: VisualDensity.compact,
                         tooltip: 'Bajar BPM',
-                        onPressed: () => _metronome.setBpm(_metronome.bpm - 5),
+                        onPressed: () {
+                          final next = _metronome.bpm - 5;
+                          _metronome.setBpm(next);
+                          _playback.setBpm(next);
+                        },
                         icon: const Icon(Icons.remove_circle_outline_rounded),
                       ),
                       Text(
-                        '${_metronome.bpm} BPM',
+                        '${_metronome.bpm}',
                         style: const TextStyle(fontWeight: FontWeight.w800),
                       ),
                       IconButton(
+                        visualDensity: VisualDensity.compact,
                         tooltip: 'Subir BPM',
-                        onPressed: () => _metronome.setBpm(_metronome.bpm + 5),
+                        onPressed: () {
+                          final next = _metronome.bpm + 5;
+                          _metronome.setBpm(next);
+                          _playback.setBpm(next);
+                        },
                         icon: const Icon(Icons.add_circle_outline_rounded),
                       ),
                       TextButton(
-                        onPressed: _metronome.tapTempo,
+                        style: TextButton.styleFrom(
+                          padding: const EdgeInsets.symmetric(horizontal: 6),
+                          minimumSize: const Size(0, 32),
+                        ),
+                        onPressed: () {
+                          _metronome.tapTempo();
+                          _playback.setBpm(_metronome.bpm);
+                        },
                         child: const Text('TAP'),
                       ),
                       const Spacer(),
@@ -460,6 +519,7 @@ class _StaffSystemPainter extends CustomPainter {
     required this.accentColor,
     required this.showInitialClef,
     required this.zoom,
+    this.activeMeasureIndex = -1,
   });
 
   final List<MusicMeasure> measures;
@@ -467,6 +527,7 @@ class _StaffSystemPainter extends CustomPainter {
   final Color accentColor;
   final bool showInitialClef;
   final double zoom;
+  final int activeMeasureIndex;
 
   @override
   void paint(Canvas canvas, Size size) {
@@ -554,6 +615,18 @@ class _StaffSystemPainter extends CustomPainter {
       final measure = measures[mIdx];
       final mLeft = cursorX + mIdx * measureWidth;
       final mRight = mLeft + measureWidth;
+
+      if (mIdx == activeMeasureIndex) {
+        canvas.drawRect(
+          Rect.fromLTRB(
+            mLeft,
+            staffTop - 16 * zoom,
+            mRight,
+            staffBottom + 16 * zoom,
+          ),
+          Paint()..color = accentColor.withValues(alpha: 0.14),
+        );
+      }
 
       _drawText(
         canvas,
@@ -775,6 +848,7 @@ class _StaffSystemPainter extends CustomPainter {
   bool shouldRepaint(covariant _StaffSystemPainter oldDelegate) {
     return oldDelegate.measures != measures ||
         oldDelegate.inkColor != inkColor ||
-        oldDelegate.zoom != zoom;
+        oldDelegate.zoom != zoom ||
+        oldDelegate.activeMeasureIndex != activeMeasureIndex;
   }
 }

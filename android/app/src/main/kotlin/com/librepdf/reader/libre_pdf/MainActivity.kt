@@ -28,6 +28,7 @@ class MainActivity : FlutterActivity() {
     private var eventSink: EventChannel.EventSink? = null
     private var accentTrack: AudioTrack? = null
     private var beatTrack: AudioTrack? = null
+    @Volatile private var activeNoteTrack: AudioTrack? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -66,6 +67,16 @@ class MainActivity : FlutterActivity() {
                     "tick" -> {
                         val accent = call.argument<Boolean>("accent") ?: false
                         playMetronomeTick(accent)
+                        result.success(null)
+                    }
+                    "playNotes" -> {
+                        val freqs = call.argument<List<Double>>("frequencies") ?: emptyList()
+                        val durationMs = call.argument<Int>("durationMs") ?: 300
+                        playPolyphonicNotes(freqs, durationMs)
+                        result.success(null)
+                    }
+                    "stopNotes" -> {
+                        stopPolyphonicNotes()
                         result.success(null)
                     }
                     else -> result.notImplemented()
@@ -132,7 +143,91 @@ class MainActivity : FlutterActivity() {
         return track
     }
 
+    private fun stopPolyphonicNotes() {
+        try {
+            activeNoteTrack?.let {
+                if (it.playState == AudioTrack.PLAYSTATE_PLAYING) {
+                    it.stop()
+                }
+                it.release()
+            }
+        } catch (_: Exception) {
+        } finally {
+            activeNoteTrack = null
+        }
+    }
+
+    private fun playPolyphonicNotes(frequencies: List<Double>, durationMs: Int) {
+        if (frequencies.isEmpty()) return
+        Thread {
+            try {
+                val sampleRate = 22050
+                val clampedMs = durationMs.coerceIn(60, 4000)
+                val sampleCount = (sampleRate * clampedMs / 1000.0).toInt()
+                val samples = ShortArray(sampleCount)
+                val voiceCount = frequencies.size.coerceAtLeast(1)
+
+                for (i in 0 until sampleCount) {
+                    val t = i.toDouble() / sampleRate
+                    val attack = (i / (sampleRate * 0.008)).coerceAtMost(1.0)
+                    val decay = exp(-t * 3.5)
+                    val env = attack * decay
+                    var mix = 0.0
+                    for (freq in frequencies) {
+                        val fundamental = sin(2.0 * PI * freq * t)
+                        val harmonic2 = 0.35 * sin(2.0 * PI * (freq * 2.0) * t)
+                        val harmonic3 = 0.12 * sin(2.0 * PI * (freq * 3.0) * t)
+                        mix += (fundamental + harmonic2 + harmonic3)
+                    }
+                    val normalized = (mix / (voiceCount * 1.47)) * env
+                    samples[i] = (normalized * Short.MAX_VALUE * 0.75)
+                        .toInt()
+                        .coerceIn(Short.MIN_VALUE.toInt(), Short.MAX_VALUE.toInt())
+                        .toShort()
+                }
+
+                val bufferBytes = samples.size * 2
+                val track = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                    AudioTrack.Builder()
+                        .setAudioAttributes(
+                            AudioAttributes.Builder()
+                                .setUsage(AudioAttributes.USAGE_MEDIA)
+                                .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC)
+                                .build()
+                        )
+                        .setAudioFormat(
+                            AudioFormat.Builder()
+                                .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
+                                .setSampleRate(sampleRate)
+                                .setChannelMask(AudioFormat.CHANNEL_OUT_MONO)
+                                .build()
+                        )
+                        .setBufferSizeInBytes(bufferBytes)
+                        .setTransferMode(AudioTrack.MODE_STATIC)
+                        .build()
+                } else {
+                    @Suppress("DEPRECATION")
+                    AudioTrack(
+                        AudioManager.STREAM_MUSIC,
+                        sampleRate,
+                        AudioFormat.CHANNEL_OUT_MONO,
+                        AudioFormat.ENCODING_PCM_16BIT,
+                        bufferBytes,
+                        AudioTrack.MODE_STATIC,
+                    )
+                }
+
+                stopPolyphonicNotes()
+                track.write(samples, 0, samples.size)
+                activeNoteTrack = track
+                track.play()
+            } catch (_: Exception) {
+            }
+        }.start()
+    }
+
     override fun onDestroy() {
+        stopPolyphonicNotes()
         accentTrack?.release()
         beatTrack?.release()
         accentTrack = null
