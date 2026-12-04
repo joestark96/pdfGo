@@ -834,7 +834,63 @@ class _PdfReaderScreenState extends State<PdfReaderScreen> {
             ),
           );
         } else if (_document == null) {
-          bodyContent = const Center(child: CircularProgressIndicator());
+          bodyContent = Center(
+            child: Padding(
+              padding: const EdgeInsets.all(28),
+              child: ConstrainedBox(
+                constraints: const BoxConstraints(maxWidth: 320),
+                child: Card(
+                  child: Padding(
+                    padding: const EdgeInsets.all(24),
+                    child: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Container(
+                          width: 52,
+                          height: 52,
+                          decoration: BoxDecoration(
+                            color: AppTheme.brandRed.withValues(alpha: 0.12),
+                            borderRadius: BorderRadius.circular(14),
+                          ),
+                          child: const Icon(
+                            Icons.picture_as_pdf_rounded,
+                            color: AppTheme.brandRed,
+                            size: 28,
+                          ),
+                        ),
+                        const SizedBox(height: 14),
+                        Text(
+                          p.basename(widget.filePath),
+                          maxLines: 2,
+                          overflow: TextOverflow.ellipsis,
+                          textAlign: TextAlign.center,
+                          style: const TextStyle(
+                            fontSize: 15,
+                            fontWeight: FontWeight.w700,
+                          ),
+                        ),
+                        const SizedBox(height: 6),
+                        Text(
+                          'Abriendo documento...',
+                          style: TextStyle(
+                            fontSize: 13,
+                            color: Theme.of(
+                              context,
+                            ).colorScheme.onSurfaceVariant,
+                          ),
+                        ),
+                        const SizedBox(height: 16),
+                        const ClipRRect(
+                          borderRadius: BorderRadius.all(Radius.circular(8)),
+                          child: LinearProgressIndicator(minHeight: 5),
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          );
         } else {
           final doc = _document!;
           bodyContent = LayoutBuilder(
@@ -976,6 +1032,15 @@ class _PdfReaderScreenState extends State<PdfReaderScreen> {
           body: Stack(
             children: [
               Positioned.fill(child: bodyContent),
+              if (_document != null &&
+                  (_renderingInFlight.isNotEmpty ||
+                      !_renderedPages.containsKey(_viewModel.currentPage)))
+                const Positioned(
+                  top: 0,
+                  left: 0,
+                  right: 0,
+                  child: LinearProgressIndicator(minHeight: 3),
+                ),
               if (_currentZoom > 1.05)
                 Positioned(
                   top: 12,
